@@ -138,12 +138,12 @@ public final class ShopOledHook implements IXposedHookLoadPackage {
     private static volatile int sAccentBoxBorder = 0xFF464646;
 
     private static volatile boolean sNightMode         = true;
-    private static volatile boolean sIsAmazon          = false;
-    private static volatile boolean sIsFlipkart        = false; // Frozen v1.6
-    private static volatile boolean sIsZomato          = false; // Fixed R8 Compose host (j0)
-    private static volatile boolean sIsDistrict        = false; // Frozen v1.6
+    private static volatile boolean sIsAmazon          = false; // Updated in v2.0 (Window Display hero/backdrop removal)
+    private static volatile boolean sIsFlipkart        = false; // Frozen v1.6/v1.9
+    private static volatile boolean sIsZomato          = false; // Frozen v1.9
+    private static volatile boolean sIsDistrict        = false; // Frozen v1.6/v1.9
     private static volatile boolean sIsZomatoGroup     = false;
-    private static volatile boolean sIsRapido          = false; // Frozen v1.4/v1.6
+    private static volatile boolean sIsRapido          = false; // Frozen v1.4/v1.9
     private static volatile boolean sInPaymentActivity = false;
     private static volatile boolean sNativeMapStyled   = false;
 
@@ -161,7 +161,7 @@ public final class ShopOledHook implements IXposedHookLoadPackage {
     private static final AtomicBoolean sLoggedMap     = new AtomicBoolean(false);
     private static final AtomicBoolean sLoggedWebView = new AtomicBoolean(false);
     private static final AtomicBoolean sLoggedJs      = new AtomicBoolean(false);
-    private static final AtomicBoolean sLoggedRichJs  = new AtomicBoolean(false);
+    private static final AtomicBoolean sLoggedHero    = new AtomicBoolean(false);
     private static final AtomicBoolean sLoggedErr     = new AtomicBoolean(false);
 
     private static final ThreadLocal<Boolean> sInOurEvalJs      = new ThreadLocal<>();
@@ -237,9 +237,9 @@ public final class ShopOledHook implements IXposedHookLoadPackage {
         String modeLabel = sIsRapido ? "RapidoLocked"
                 : (sIsFlipkart ? "FlipkartLocked"
                 : (sIsDistrict ? "DistrictLocked"
-                : (sIsZomato ? "ZomatoOLED" : "AmazonOLED")));
+                : (sIsZomato ? "ZomatoLocked" : "AmazonOLED")));
 
-        XposedBridge.log(TAG + "v1.9 active in " + proc
+        XposedBridge.log(TAG + "v2.0 active in " + proc
                 + " (mode=" + modeLabel
                 + " ok=" + sHooksOk.get() + " fail=" + sHooksFail.get()
                 + " accent=" + hexRgb(sAccentLight)
@@ -463,7 +463,7 @@ public final class ShopOledHook implements IXposedHookLoadPackage {
         int out = color;
 
         if (sIsDistrict) {
-            // Frozen v1.6 District branch
+            // Frozen v1.6/v1.9 District branch
             if (d <= 42 && y <= 84) {
                 if (y <= 38 && !isCard) out = alpha;
                 else out = alpha | (CARD_BG_DARK & 0x00FFFFFF);
@@ -473,7 +473,7 @@ public final class ShopOledHook implements IXposedHookLoadPackage {
                 out = alpha | (CTA_DARK_BG & 0x00FFFFFF);
             }
         } else if (sIsZomato) {
-            // Zomato native surfaces: crush dark slate <= 52 to #000000; keep cards at #0E0E0E
+            // Frozen v1.9 Zomato branch
             if (d <= 46 && y <= 88) {
                 if (y <= 52 && !isCard) out = alpha;
                 else out = alpha | (CARD_BG_DARK & 0x00FFFFFF);
@@ -483,7 +483,7 @@ public final class ShopOledHook implements IXposedHookLoadPackage {
                 out = alpha | (CTA_DARK_BG & 0x00FFFFFF);
             }
         } else {
-            // Light-to-OLED + Monochrome for Amazon, Flipkart & Rapido (identical to v1.4/v1.6 for Rapido & Flipkart)
+            // Light-to-OLED + Monochrome for Amazon, Flipkart (frozen) & Rapido (frozen)
             if (isBrightSaturatedCta(color) || isSaturatedBrandFill(color)) {
                 out = alpha | (CTA_DARK_BG & 0x00FFFFFF);
             } else if (isLightOrPastelSurface(color)) {
@@ -824,7 +824,7 @@ public final class ShopOledHook implements IXposedHookLoadPackage {
         if (rgb == 0x000000 || rgb == 0xFFFFFF) return color;
 
         if (sIsDistrict) {
-            // Frozen v1.6 District rule
+            // Frozen v1.6/v1.9 District rule
             int y = luma(color);
             int d = satDelta(color);
             if (d <= 42 && y <= 84) {
@@ -835,10 +835,11 @@ public final class ShopOledHook implements IXposedHookLoadPackage {
         }
 
         if (sIsZomato) {
+            // Frozen v1.9 Zomato rule
             int y = luma(color);
             int d = satDelta(color);
             if (d <= 46 && y <= 88) {
-                if (y <= 52) return alpha; // #000000 true OLED
+                if (y <= 52) return alpha;
                 return alpha | (CARD_BG_DARK & 0x00FFFFFF);
             }
             return color;
@@ -1012,7 +1013,6 @@ public final class ShopOledHook implements IXposedHookLoadPackage {
                     param.args[0] = new LockedBlackDrawable();
                     return;
                 }
-                // If Amazon sets a non-null colored background on subnav_container (0..919), crush it to OLED black
                 if (sIsAmazon && isAmazonSubnavWrapper(v) && param.args[0] != null) {
                     param.args[0] = new LockedBlackDrawable();
                     return;
@@ -1041,7 +1041,6 @@ public final class ShopOledHook implements IXposedHookLoadPackage {
                     styleAmazonSearchPill(v);
                     return;
                 }
-                // CRITICAL AMAZON FIX: Never let TransparentNav setBackgroundColor(0) clear our solid #000000 header!
                 if (sIsAmazon && isAmazonSolidBlackHeaderBand(v)) {
                     param.setResult(null);
                     lockAmazonHeaderViewBlack(v);
@@ -1291,7 +1290,7 @@ public final class ShopOledHook implements IXposedHookLoadPackage {
     }
 
     // -------------------------------------------------------------------------
-    // Layer 3: Rapido (Frozen), Flipkart (Frozen), District (Frozen) & Zomato Dynamic R8 Compose Hook
+    // Layer 3: Rapido, Flipkart, District & Zomato (All 4 Frozen on v1.9)
     // -------------------------------------------------------------------------
     private static void wrapSurfaceDraw(Class<?> cls, String methodName) {
         if (cls == null) return;
@@ -1340,7 +1339,6 @@ public final class ShopOledHook implements IXposedHookLoadPackage {
 
     private static boolean shouldInterceptCanvasShapes() {
         if (!active() || inLottieSkip() || !isMainThread()) return false;
-        // Zomato ONLY runs inside wrapped surface drawables and its dynamically hooked Compose host (j0)
         return inSurfaceDraw() || sIsRapido;
     }
 
@@ -1356,8 +1354,7 @@ public final class ShopOledHook implements IXposedHookLoadPackage {
         int alpha = orig & 0xFF000000;
         if (alpha == 0) return orig;
 
-        // Zomato inside its Compose feed host (j0) or wrapped drawables:
-        // Crush opaque dark grey/slate canvases to #000000 and cards to #0E0E0E + border; never touch photos/scrims/buttons
+        // Frozen v1.9 Zomato branch
         if (sIsZomato) {
             if (p.getStyle() == Paint.Style.STROKE) {
                 int y = luma(orig), d = satDelta(orig);
@@ -1645,7 +1642,7 @@ public final class ShopOledHook implements IXposedHookLoadPackage {
             if (composeCls != null) wrapSurfaceDraw(composeCls, "dispatchDraw");
         }
 
-        // Zomato: dynamically hook its R8-obfuscated Compose host (e.g. androidx.compose.ui.platform.j0) when added to ComposeView
+        // Zomato (frozen v1.9 R8 Compose host hook)
         if (sIsZomato) {
             final Class<?> composeViewCls = XposedHelpers.findClassIfExists("androidx.compose.ui.platform.ComposeView", cl);
             if (composeViewCls != null) {
@@ -1667,7 +1664,7 @@ public final class ShopOledHook implements IXposedHookLoadPackage {
         }
 
         if (sIsFlipkart) {
-            // Frozen v1.6 Flipkart header kill
+            // Frozen v1.6/v1.9 Flipkart header kill
             Class<?> fkLottie = XposedHelpers.findClassIfExists(
                     "com.airbnb.android.react.lottie.WrappedLottieAnimationView", cl);
             if (fkLottie != null) {
@@ -1865,7 +1862,7 @@ public final class ShopOledHook implements IXposedHookLoadPackage {
                     int mapped = remapTextColor(orig);
                     if (mapped != orig) param.args[0] = mapped;
                 } else if (sIsRapido) {
-                    // Frozen v1.4/v1.6 Compose path strictly for Rapido
+                    // Frozen v1.4/v1.9 Compose path strictly for Rapido
                     Paint p = (Paint) param.thisObject;
                     if (p == sBorderPaint || p == sCtaBorderPaint || p == sBlackFillPaint) return;
                     int orig = (Integer) param.args[0];
@@ -1886,7 +1883,7 @@ public final class ShopOledHook implements IXposedHookLoadPackage {
                     int mapped = remapTextColor(orig);
                     if (mapped != orig) param.args[0] = Color.pack(mapped);
                 } else if (sIsRapido) {
-                    // Frozen v1.4/v1.6 Compose path strictly for Rapido
+                    // Frozen v1.4/v1.9 Compose path strictly for Rapido
                     Paint p = (Paint) param.thisObject;
                     if (p == sBorderPaint || p == sCtaBorderPaint || p == sBlackFillPaint) return;
                     int mapped = remapSurfaceColor(orig, false, false);
@@ -1991,7 +1988,7 @@ public final class ShopOledHook implements IXposedHookLoadPackage {
                 if (!active()) return;
                 ImageView iv = (ImageView) param.thisObject;
 
-                // Frozen v1.6 Flipkart header kill
+                // Frozen v1.6/v1.9 Flipkart header kill
                 if (sIsFlipkart && isFullWidthBox(iv.getWidth())
                         && iv.getHeight() >= Math.round(120f * sDensity)
                         && iv.getHeight() <= Math.round(580f * sDensity)) {
@@ -2044,7 +2041,7 @@ public final class ShopOledHook implements IXposedHookLoadPackage {
     }
 
     // -------------------------------------------------------------------------
-    // Layer 4b: Rapido Google Maps (Frozen v1.4/v1.6 Working Implementation)
+    // Layer 4b: Rapido Google Maps (Frozen v1.4/v1.9 Working Implementation)
     // -------------------------------------------------------------------------
     private static Object getMapStyleOptionsInstance(ClassLoader cl) {
         if (sCachedMapStyleOptions != null) return sCachedMapStyleOptions;
@@ -2197,7 +2194,7 @@ public final class ShopOledHook implements IXposedHookLoadPackage {
     }
 
     // -------------------------------------------------------------------------
-    // Layer 5: WebView Engine (Structural Amazon Hero Strip Removal + OLED)
+    // Layer 5: WebView Engine (Exact Amazon Window Display Hero & Backdrop Removal)
     // -------------------------------------------------------------------------
     private static void hookWebViewClientHierarchy(Class<?> startCls) {
         if (startCls == null || sClientInjectHook == null) return;
@@ -2291,8 +2288,8 @@ public final class ShopOledHook implements IXposedHookLoadPackage {
             if (res == null || res.contains("els=0") || res.contains("wait:")) return;
             if (sLoggedJs.compareAndSet(false, true)) {
                 XposedBridge.log(TAG + "WebView JS -> " + res);
-            } else if (!res.contains("els=31:") && sLoggedRichJs.compareAndSet(false, true)) {
-                XposedBridge.log(TAG + "WebView JS (full) -> " + res);
+            } else if (!res.contains("hidden=0") && sLoggedHero.compareAndSet(false, true)) {
+                XposedBridge.log(TAG + "Amazon hero removed -> " + res);
             }
         };
         if (sWebViewEvalJsMethod != null) {
@@ -2340,6 +2337,9 @@ public final class ShopOledHook implements IXposedHookLoadPackage {
             wv.postDelayed(() -> injectShopWeb(wv, hintUrl, via + "+400", 0L), 400L);
             wv.postDelayed(() -> injectShopWeb(wv, hintUrl, via + "+1300", 0L), 1300L);
             wv.postDelayed(() -> injectShopWeb(wv, hintUrl, via + "+3000", 0L), 3000L);
+            if (sIsAmazon) {
+                wv.postDelayed(() -> injectShopWeb(wv, hintUrl, via + "+5000", 0L), 5000L);
+            }
         } catch (Throwable ignored) {}
     }
 
@@ -2474,7 +2474,8 @@ public final class ShopOledHook implements IXposedHookLoadPackage {
                 + "var isProd=/^\\/(dp|gp\\/product|s)\\b/i.test(location.pathname||'')||!!document.querySelector('#dp,#ppd,#dp-container,.s-main-slot');"
                 + "var css='"
                 + "html,body,#a-page,#pageContent,#dp,#ppd,.s-main-slot,.a-container,#nav-main,#navbar-main,#nav-subnav,"
-                + "#gw-mobile-detail-page,#gwm-Deck-atf,#gw-layout,header,nav,footer,[role=\"main\"],[role=\"banner\"],[role=\"navigation\"]{"
+                + "#gw-mobile-detail-page,#gwm-Deck,#gwm-Deck-cf,#gwm-Deck-atf,#gwm-Deck-btf,#gwm-window-layout,#gwm-dashboard-container,"
+                + "#gw-layout,header,nav,footer,[role=\"main\"],[role=\"banner\"],[role=\"navigation\"]{"
                 + "background:#000!important;background-color:#000!important;background-image:none!important;color:#ededed;}"
                 + "img,picture,video,canvas,.s-image,.a-dynamic-image,[data-soled-card] *{"
                 + "mix-blend-mode:normal!important;background-blend-mode:normal!important;}"
@@ -2494,11 +2495,19 @@ public final class ShopOledHook implements IXposedHookLoadPackage {
                 + "[data-soled-cta=\"1\"],[data-soled-cta=\"1\"] *{background-color:" + ctaDark + "!important;color:#f2f2f2!important;border-color:" + ctaBorder + "!important;}"
                 + "hr,.a-divider-inner{border-color:#262626!important;background:none!important;}"
                 + "';"
-                + "if(isAmz&&!isProd){css+='"
-                + "#gw-mobile-herotator,#gwm-Card-hero,.gwm-Hero,[id*=\"herotator\"],[data-cel-widget*=\"herotator\"],"
-                + "[cel_widget_id*=\"herotator\"],[data-cel-widget*=\"gw-mobile-hero\"],[cel_widget_id*=\"gw-mobile-hero\"],"
-                + "[data-soled-hide-hero=\"1\"],[data-component-type=\"sp-sponsored-result\"],.AdHolder,[cel_widget_id*=\"sp_\"],[id*=\"ape_\"],[data-ad-details]"
-                + "{display:none!important;height:0!important;max-height:0!important;min-height:0!important;margin:0!important;padding:0!important;overflow:hidden!important;}';"
+                // Exact Amazon Window Display hero carousel & colored top-bar backdrop IDs (never present on product/search pages)
+                + "if(isAmz){css+='"
+                + "#gwm-window-container,#gwm-window,#window-display-backdrop,#wd-backdrop-overscroll,"
+                + "#wd-color-image-backdrop,#wd-backdrop-gradient,#WD-carousel-end-arialabel-marker,"
+                + "[id^=\"wd-shoppable-\"],[id^=\"wd-strategic-\"],[id^=\"singleVideoCard-\"],"
+                + "#gw-mobile-herotator,#gwm-Card-hero,.gwm-Hero,[id*=\"herotator\"],[data-soled-hide-hero=\"1\"]"
+                + "{display:none!important;height:0!important;max-height:0!important;min-height:0!important;"
+                + "margin:0!important;padding:0!important;overflow:hidden!important;visibility:hidden!important;"
+                + "opacity:0!important;background:#000!important;background-image:none!important;}"
+                + "#gwm-window-layout{min-height:0!important;padding-top:0!important;margin-top:0!important;}"
+                + "#gwm-dashboard-container{margin-top:8px!important;padding-top:4px!important;}';"
+                + "if(!isProd){css+='[data-component-type=\"sp-sponsored-result\"],.AdHolder,[cel_widget_id*=\"sp_\"],[id*=\"ape_\"],[data-ad-details]"
+                + "{display:none!important;height:0!important;max-height:0!important;min-height:0!important;margin:0!important;padding:0!important;overflow:hidden!important;}';}"
                 + "}"
                 + "var mode='none';"
                 + "try{if(document.adoptedStyleSheets!==undefined){"
@@ -2524,27 +2533,18 @@ public final class ShopOledHook implements IXposedHookLoadPackage {
                 + "if(d>=38)return y>=110?'" + accLight + "':'" + accMid + "';"
                 + "if(y>=145)return null;"
                 + "return y<=76?'#f2f2f2':'#b8b8b8';}"
-                + "function isKeepSection(txt){"
-                + "return txt.indexOf('keep shopping')>=0||txt.indexOf('buy again')>=0||txt.indexOf('deals for you')>=0||txt.indexOf('lists and registries')>=0||txt.indexOf('your orders')>=0||txt.indexOf('your account')>=0;}"
                 + "function hideAmzUpperHero(){"
-                + "if(!isAmz||isProd)return;"
-                + "var all=document.querySelectorAll('div,section,ol,ul');"
-                + "var vw=window.innerWidth||360;"
-                + "for(var i=0;i<all.length&&i<1400;i++){var el=all[i];"
-                + "if(!el||!el.isConnected||el.hasAttribute('data-soled-hide-hero')||el.closest('[data-soled-hide-hero]'))continue;"
-                + "var r=el.getBoundingClientRect();"
-                + "if(r.top<-20||r.top>460||r.height<220||r.height>720||r.width<vw*0.8)continue;"
-                + "var txt=(el.innerText||'').toLowerCase();"
-                + "if(isKeepSection(txt))continue;"
-                + "var isHoriz=(el.scrollWidth>el.clientWidth+40);"
-                + "var hasHeroMedia=!!el.querySelector('video,[class*=\"carousel\"],[class*=\"hero\"],[id*=\"hero\"],[data-cel-widget*=\"hero\"]');"
-                + "if(!isHoriz&&!hasHeroMedia)continue;"
-                + "var box=el;"
-                + "while(box.parentElement&&box.parentElement!==document.body){"
-                + "var pr=box.parentElement.getBoundingClientRect();"
-                + "var ptxt=(box.parentElement.innerText||'').toLowerCase();"
-                + "if(pr.height<=r.height+80&&!isKeepSection(ptxt))box=box.parentElement;else break;}"
-                + "box.setAttribute('data-soled-hide-hero','1');}}"
+                + "if(!isAmz)return;"
+                + "var sel='#gwm-window-container,#gwm-window,#window-display-backdrop,#wd-backdrop-overscroll,#wd-color-image-backdrop,#wd-backdrop-gradient,#WD-carousel-end-arialabel-marker';"
+                + "var targets=document.querySelectorAll(sel);"
+                + "for(var i=0;i<targets.length;i++){var el=targets[i];if(!el)continue;"
+                + "var vids=el.querySelectorAll('video');"
+                + "for(var v=0;v<vids.length;v++){try{vids[v].pause();vids[v].removeAttribute('src');}catch(e){}}"
+                + "if(!el.hasAttribute('data-soled-hide-hero')){"
+                + "el.setAttribute('data-soled-hide-hero','1');"
+                + "el.style.setProperty('display','none','important');}}"
+                + "var dash=document.getElementById('gwm-dashboard-container');"
+                + "if(dash)dash.style.setProperty('margin-top','8px','important');}"
                 + "function tagCards(){"
                 + "var sel='.s-result-item[data-asin]:not([data-asin=\"\"]),.a-cardui,.a-box,.puis-card-container,"
                 + ".s-card-container,#buybox,#corePriceDisplay_desktop_feature_div,.a-carousel-card,[data-id]';"
@@ -2563,6 +2563,7 @@ public final class ShopOledHook implements IXposedHookLoadPackage {
                 + "function flush(){raf=0;hideAmzUpperHero();tagCards();var nodes=Array.from(q);q.clear();"
                 + "var bgW=[],biW=[],fgW=[],bdW=[],ctaW=[],svgW=[];"
                 + "for(var i=0;i<nodes.length;i++){var el=nodes[i];if(!el||!el.isConnected||SKIP[el.tagName])continue;"
+                + "if(el.closest('[data-soled-hide-hero]'))continue;"
                 + "var cs=getComputedStyle(el);"
                 + "if(el.tagName==='SVG'||el.tagName==='svg'||el.tagName==='PATH'||el.tagName==='path'){"
                 + "var rct=el.getBoundingClientRect();"
@@ -2605,7 +2606,7 @@ public final class ShopOledHook implements IXposedHookLoadPackage {
                 + "for(var j=0;j<ad.length;j++)if(ad[j].nodeType===1)window.__sOledRun(ad[j]);}})"
                 + ".observe(rootEl,{childList:true,subtree:true});"
                 + "window.addEventListener('scroll',function(){if(document.body)window.__sOledRun(document.body);},{passive:true});"
-                + "var ticks=0,iv=setInterval(function(){if(document.body)window.__sOledRun(document.body);if(++ticks>=4)clearInterval(iv);},1500);"
+                + "var ticks=0,iv=setInterval(function(){if(document.body)window.__sOledRun(document.body);if(++ticks>=5)clearInterval(iv);},1500);"
                 + "}"
                 + "window.__sOledRun(document.body||rootEl);"
                 + "return 'ok:'+mode+':els='+(document.body?document.body.getElementsByTagName('*').length:0)+':cards='+document.querySelectorAll('[data-soled-card]').length+':hidden='+document.querySelectorAll('[data-soled-hide-hero]').length;"
