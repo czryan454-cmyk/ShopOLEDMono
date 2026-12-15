@@ -129,9 +129,11 @@ public final class ShopOledHook implements IXposedHookLoadPackage {
 
     private static volatile boolean sNightMode         = true;
     private static volatile boolean sIsAmazon          = false;
-    private static volatile boolean sIsFlipkart        = false;
-    private static volatile boolean sIsZomatoGroup     = false; // Zomato + District (Clean DarkOLED)
-    private static volatile boolean sIsRapido          = false; // Frozen v1.4 Compose + Maps
+    private static volatile boolean sIsFlipkart        = false; // Frozen v1.6
+    private static volatile boolean sIsZomato          = false; // Zomato grey-body fix
+    private static volatile boolean sIsDistrict        = false; // Frozen v1.6
+    private static volatile boolean sIsZomatoGroup     = false;
+    private static volatile boolean sIsRapido          = false; // Frozen v1.4/v1.6
     private static volatile boolean sInPaymentActivity = false;
     private static volatile boolean sNativeMapStyled   = false;
 
@@ -157,7 +159,8 @@ public final class ShopOledHook implements IXposedHookLoadPackage {
     private static final ThreadLocal<Integer> sSurfaceDrawDepth = new ThreadLocal<>();
     private static final ThreadLocal<Integer> sLottieSkipDepth  = new ThreadLocal<>();
 
-    private static final Map<Drawable, Boolean> sPatchedGrad =
+    // Keyed by (boundsWidth, defaultColor) fingerprint so resized/re-colored GradientDrawables re-patch cleanly
+    private static final Map<Drawable, Integer> sPatchedGradSig =
             Collections.synchronizedMap(new WeakHashMap<>());
     private static final Map<Drawable, Integer> sIconClassCache =
             Collections.synchronizedMap(new WeakHashMap<>());
@@ -172,7 +175,7 @@ public final class ShopOledHook implements IXposedHookLoadPackage {
     private static final Set<Class<?>> sHookedChromeClients =
             Collections.newSetFromMap(new ConcurrentHashMap<>());
 
-    // UI-thread-only reusable scratch objects
+    // UI-thread-only reusable scratch objects (guarded by Looper.getMainLooper() checks)
     private static final int[] sLoc = new int[2];
     private static final RectF sPathBounds = new RectF();
     private static final Paint sBorderPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -198,7 +201,9 @@ public final class ShopOledHook implements IXposedHookLoadPackage {
 
         sIsAmazon      = PKG_AMAZON.equals(pkg);
         sIsFlipkart    = PKG_FLIPKART.equals(pkg);
-        sIsZomatoGroup = PKG_ZOMATO.equals(pkg) || PKG_DISTRICT.equals(pkg);
+        sIsZomato      = PKG_ZOMATO.equals(pkg);
+        sIsDistrict    = PKG_DISTRICT.equals(pkg);
+        sIsZomatoGroup = sIsZomato || sIsDistrict;
         sIsRapido      = PKG_RAPIDO.equals(pkg);
 
         if (!sIsAmazon && !sIsFlipkart && !sIsZomatoGroup && !sIsRapido) return;
@@ -217,8 +222,13 @@ public final class ShopOledHook implements IXposedHookLoadPackage {
         }
         hookShopWebViews();
 
-        XposedBridge.log(TAG + "v1.6 active in " + proc
-                + " (mode=" + (sIsZomatoGroup ? "DarkOLED" : (sIsRapido ? "RapidoLocked" : "LightOLED"))
+        String modeLabel = sIsRapido ? "RapidoLocked"
+                : (sIsFlipkart ? "FlipkartLocked"
+                : (sIsDistrict ? "DistrictLocked"
+                : (sIsZomato ? "ZomatoOLED" : "AmazonOLED")));
+
+        XposedBridge.log(TAG + "v1.8 active in " + proc
+                + " (mode=" + modeLabel
                 + " ok=" + sHooksOk.get() + " fail=" + sHooksFail.get()
                 + " accent=" + hexRgb(sAccentLight)
                 + " border=" + hexRgb(sAccentBoxBorder) + ")");
@@ -316,6 +326,10 @@ public final class ShopOledHook implements IXposedHookLoadPackage {
 
     private static boolean active() {
         return sNightMode && !sInPaymentActivity && !Boolean.TRUE.equals(sInIconSample.get());
+    }
+
+    private static boolean isMainThread() {
+        return Looper.myLooper() == Looper.getMainLooper();
     }
 
     private static boolean inSurfaceDraw() {
@@ -436,10 +450,8 @@ public final class ShopOledHook implements IXposedHookLoadPackage {
         int d = satDelta(color);
         int out = color;
 
-        if (sIsZomatoGroup) {
-            // Clean Dark-to-OLED for Zomato (#17171C / #25252A) & District (#131316):
-            // Dark grey/indigo canvases <= 38 -> #000000; elevated cards 39..84 -> #0E0E0E;
-            // White pill buttons (isCard && y >= 195) or saturated brand buttons -> #242424 dark monochrome.
+        if (sIsDistrict) {
+            // Frozen v1.6 District branch
             if (d <= 42 && y <= 84) {
                 if (y <= 38 && !isCard) out = alpha;
                 else out = alpha | (CARD_BG_DARK & 0x00FFFFFF);
@@ -448,8 +460,18 @@ public final class ShopOledHook implements IXposedHookLoadPackage {
             } else if (isBrightSaturatedCta(color) || isSaturatedBrandFill(color)) {
                 out = alpha | (CTA_DARK_BG & 0x00FFFFFF);
             }
+        } else if (sIsZomato) {
+            // Zomato: crush dark grey/slate feed canvases (luma <= 52) to #000000; keep rounded cards at #0E0E0E
+            if (d <= 46 && y <= 88) {
+                if (y <= 52 && !isCard) out = alpha;
+                else out = alpha | (CARD_BG_DARK & 0x00FFFFFF);
+            } else if (isCard && y >= 195 && d <= 38) {
+                out = alpha | (CTA_DARK_BG & 0x00FFFFFF);
+            } else if (isBrightSaturatedCta(color) || isSaturatedBrandFill(color)) {
+                out = alpha | (CTA_DARK_BG & 0x00FFFFFF);
+            }
         } else {
-            // Light-to-OLED + Monochrome for Amazon, Flipkart & Rapido (identical to v1.4 for Rapido)
+            // Light-to-OLED + Monochrome for Amazon, Flipkart & Rapido (identical to v1.4/v1.6 for Rapido & Flipkart)
             if (isBrightSaturatedCta(color) || isSaturatedBrandFill(color)) {
                 out = alpha | (CTA_DARK_BG & 0x00FFFFFF);
             } else if (isLightOrPastelSurface(color)) {
@@ -564,20 +586,23 @@ public final class ShopOledHook implements IXposedHookLoadPackage {
     }
 
     // -------------------------------------------------------------------------
-    // Dynamic Header / Chrome & Icon ID Detection (Amazon & Flipkart)
+    // Dynamic Header / Body Container & Icon ID Detection
     // -------------------------------------------------------------------------
     private static String getEntryNameCached(View v) {
         int id = v.getId();
-        if (id == View.NO_ID || (id >>> 24) != 0x7F) return "";
+        if (id == View.NO_ID || (id >>> 24) < 0x70) return "";
         String cached = sIdNameCache.get(id);
         if (cached != null) return cached;
-        String name = "";
         try {
             String n = v.getResources().getResourceEntryName(id);
-            if (n != null) name = n;
+            if (n != null && !n.isEmpty()) {
+                sIdNameCache.put(id, n);
+                return n;
+            }
+        } catch (Resources.NotFoundException e) {
+            sIdNameCache.put(id, "");
         } catch (Throwable ignored) {}
-        sIdNameCache.put(id, name);
-        return name;
+        return "";
     }
 
     private static boolean isAmazonSearchPill(View v) {
@@ -603,50 +628,82 @@ public final class ShopOledHook implements IXposedHookLoadPackage {
                 || n.equals("bottom_tab_button_icon");
     }
 
-    private static boolean isPinnedHeaderChrome(View v) {
-        if (v == null) return false;
+    // Non-overlapping Amazon top header bands (explicitly excludes subnav_container which spans 0..919)
+    private static boolean isAmazonSolidBlackHeaderBand(View v) {
+        if (!sIsAmazon || v == null) return false;
         String idName = getEntryNameCached(v);
-        if (sIsAmazon) {
-            if ("chrome_search_edit_frame".equals(idName) || "glow_subnav_ingress".equals(idName)) return false;
-            if (idName.equals("collapsible_top_container")
-                    || idName.equals("tiles_nav_bar")
-                    || idName.equals("tiles_nav_scrollable_container")
-                    || idName.equals("tiles_nav_scrollable_holder")
-                    || idName.equals("top_container")
-                    || idName.equals("configurable_action_bar_view")
-                    || idName.equals("chrome_search_box")
-                    || idName.equals("subnav_container")
-                    || idName.equals("subnav_bar")
-                    || idName.equals("subnav_scrollable_container")
-                    || idName.equals("subnav_scrollable_holder")
-                    || idName.equals("transparent_blur_container")
-                    || idName.equals("blur_view")
-                    || idName.equals("glow_sub_nav_bar_view")
-                    || idName.equals("container_glow_subnav")) {
-                return true;
-            }
-            String cls = v.getClass().getName();
-            if (cls.startsWith("com.amazon.mShop.chrome.actionbar.")
-                    || cls.startsWith("com.amazon.mShop.rendering.TransparentNav")
-                    || cls.endsWith("GlowSubNavBar")
-                    || cls.endsWith("AppBarLayout")) {
-                return true;
-            }
-            // Also catch un-ID'd wrapper RelativeLayout/LinearLayout directly inside ConfigurableActionBarView or GlowSubNavBar
-            ViewParent p = v.getParent();
-            if (p instanceof View) {
-                String pName = getEntryNameCached((View) p);
-                if ("configurable_action_bar_view".equals(pName) || "subnav_container".equals(pName)) {
-                    return true;
-                }
-            }
+        if ("chrome_search_edit_frame".equals(idName)
+                || "glow_subnav_ingress".equals(idName)
+                || "subnav_container".equals(idName)) {
             return false;
         }
+        if (idName.equals("collapsible_top_container")
+                || idName.equals("tiles_nav_bar")
+                || idName.equals("tiles_nav_scrollable_container")
+                || idName.equals("tiles_nav_scrollable_holder")
+                || idName.equals("top_container")
+                || idName.equals("configurable_action_bar_view")
+                || idName.equals("chrome_search_box")
+                || idName.equals("transparent_blur_container")
+                || idName.equals("blur_view")
+                || idName.equals("glow_sub_nav_bar_view")
+                || idName.equals("container_glow_subnav")
+                || idName.equals("subnav_bar")
+                || idName.equals("subnav_scrollable_container")
+                || idName.equals("subnav_scrollable_holder")) {
+            return true;
+        }
+        String cls = v.getClass().getName();
+        if (cls.startsWith("com.amazon.mShop.chrome.actionbar.view.ConfigurableActionBarView")
+                || cls.startsWith("com.amazon.mShop.chrome.actionbar.view.ChromeSearchBoxView")
+                || cls.startsWith("com.amazon.mShop.rendering.TransparentNav")
+                || cls.endsWith("GlowSubNavBar")) {
+            return true;
+        }
+        ViewParent p = v.getParent();
+        if (p instanceof View) {
+            String pName = getEntryNameCached((View) p);
+            if ("configurable_action_bar_view".equals(pName)) return true;
+        }
+        return false;
+    }
+
+    private static boolean isZomatoBodyCanvas(View v) {
+        if (!sIsZomato || v == null) return false;
+        String idName = getEntryNameCached(v);
+        if (idName.equals("full_container")
+                || idName.equals("view_pager")
+                || idName.equals("swipe_refresh_layout")
+                || idName.equals("tab_coordinator_layout")
+                || idName.equals("container")) {
+            return true;
+        }
+        String cls = v.getClass().getName();
+        return cls.endsWith("RecyclerView") && isFullWidthBox(v.getWidth());
+    }
+
+    private static boolean isPinnedHeaderChrome(View v) {
+        if (v == null) return false;
+        if (sIsAmazon) return isAmazonSolidBlackHeaderBand(v);
         if (sIsFlipkart) {
+            String idName = getEntryNameCached(v);
             if (idName.equals("tab_bar") || idName.equals("bottom_bar_container_fixed_height")) return true;
             return v.getClass().getName().endsWith("FKReactToolbar");
         }
         return false;
+    }
+
+    private static void applySolidBlackBackground(View v) {
+        if (v == null || Boolean.TRUE.equals(sInInternalSet.get())) return;
+        Drawable bg = v.getBackground();
+        if (bg instanceof ColorDrawable && ((ColorDrawable) bg).getColor() == OLED_BLACK) return;
+        sInInternalSet.set(Boolean.TRUE);
+        try {
+            v.setBackground(new ColorDrawable(OLED_BLACK));
+        } catch (Throwable ignored) {
+        } finally {
+            sInInternalSet.remove();
+        }
     }
 
     private static void styleAmazonSearchPill(View v) {
@@ -661,6 +718,16 @@ public final class ShopOledHook implements IXposedHookLoadPackage {
         } catch (Throwable ignored) {
         } finally {
             sInInternalSet.remove();
+        }
+    }
+
+    private static void tintAmazonIconDrawable(ImageView iv) {
+        if (iv == null) return;
+        Drawable d = iv.getDrawable();
+        if (d != null && d.getColorFilter() != sLightIconFilter) {
+            try {
+                d.mutate().setColorFilter(sLightIconFilter);
+            } catch (Throwable ignored) {}
         }
     }
 
@@ -744,7 +811,7 @@ public final class ShopOledHook implements IXposedHookLoadPackage {
     }
 
     // -------------------------------------------------------------------------
-    // Layer 1b: Resources, TypedArray & ColorStateList
+    // Layer 1b: Resources, TypedArray, ColorStateList & Safe Zomato Canvas Hex Parser
     // -------------------------------------------------------------------------
     private static int remapResourceValue(int color) {
         final int alpha = color & 0xFF000000;
@@ -752,24 +819,32 @@ public final class ShopOledHook implements IXposedHookLoadPackage {
         final int rgb = color & 0x00FFFFFF;
         if (rgb == 0x000000 || rgb == 0xFFFFFF) return color;
 
-        if (sIsZomatoGroup) {
-            // ONLY crush dark charcoal/slate/indigo surfaces here!
-            // Never turn saturated brand resources silver here (fixes white-on-silver buttons/badges).
+        if (sIsDistrict) {
+            // Frozen v1.6 District rule
             int y = luma(color);
             int d = satDelta(color);
             if (d <= 42 && y <= 84) {
-                if (y <= 38) return alpha; // #000000 true OLED
-                return alpha | (CARD_BG_DARK & 0x00FFFFFF); // #0E0E0E card surface
+                if (y <= 38) return alpha;
+                return alpha | (CARD_BG_DARK & 0x00FFFFFF);
             }
             return color;
         }
 
-        // LightOLED apps (Amazon, Flipkart, Rapido — identical to v1.4 for Rapido)
+        if (sIsZomato) {
+            int y = luma(color);
+            int d = satDelta(color);
+            if (d <= 46 && y <= 88) {
+                if (y <= 52) return alpha; // #000000 true OLED
+                return alpha | (CARD_BG_DARK & 0x00FFFFFF);
+            }
+            return color;
+        }
+
         return remapSurfaceColor(color, false, false);
     }
 
     private static int getResDecision(Resources res, int resId) {
-        if (resId == 0 || (resId >>> 24) != 0x7F) return RES_REMAP;
+        if (resId == 0 || (resId >>> 24) < 0x70) return RES_REMAP;
         Integer cached = sResDecisionCache.get(resId);
         if (cached != null) return cached;
         int dec = RES_REMAP;
@@ -827,10 +902,30 @@ public final class ShopOledHook implements IXposedHookLoadPackage {
         };
         safeHookMethod(ColorStateList.class, "getColorForState", int[].class, int.class, cslHook);
         safeHookMethod(ColorStateList.class, "getDefaultColor", cslHook);
+
+        // Zomato server-driven JSON feed: ONLY crush deep opaque canvas slate (#17171C..#26262E)
+        // Never crush lighter card fills or borders here so cards preserve #0E0E0E + #484848 stroke
+        if (sIsZomato) {
+            safeHookMethod(Color.class, "parseColor", String.class, new XC_MethodHook() {
+                @Override
+                protected void afterHookedMethod(MethodHookParam param) {
+                    if (!active()) return;
+                    Object r = param.getResult();
+                    if (!(r instanceof Integer)) return;
+                    int orig = (Integer) r;
+                    if ((orig >>> 24) < 245) return;
+                    int y = luma(orig);
+                    int d = satDelta(orig);
+                    if (d <= 28 && y >= 8 && y <= 38) {
+                        param.setResult(orig & 0xFF000000);
+                    }
+                }
+            });
+        }
     }
 
     // -------------------------------------------------------------------------
-    // Layer 2: Dynamic Header Lockdown, Drawables & Gradients
+    // Layer 2: Dynamic Header Lockdown (Fixes PFLAG_SKIP_DRAW), Drawables & Gradients
     // -------------------------------------------------------------------------
     private static int[] remapGradientStops(int[] stops, boolean isCard, boolean fullWidth) {
         if (stops == null || stops.length == 0) return null;
@@ -852,11 +947,17 @@ public final class ShopOledHook implements IXposedHookLoadPackage {
         return out;
     }
 
-    private static void patchGradientDrawableOnce(GradientDrawable gd) {
-        if (gd == null || Boolean.TRUE.equals(sPatchedGrad.get(gd))) return;
-        sPatchedGrad.put(gd, Boolean.TRUE);
-
+    private static void patchGradientDrawable(GradientDrawable gd) {
+        if (gd == null) return;
         Rect b = gd.getBounds();
+        ColorStateList csl = gd.getColor();
+        int defColor = (csl != null) ? csl.getDefaultColor() : 0;
+        int sig = (b.width() * 31) ^ defColor;
+        if (!b.isEmpty()) {
+            Integer prevSig = sPatchedGradSig.get(gd);
+            if (prevSig != null && prevSig == sig) return;
+        }
+
         boolean fullW = !b.isEmpty() && isFullWidthBox(b.width());
         boolean isCard = !fullW && hasGradientCorners(gd);
         boolean changed = false;
@@ -864,14 +965,13 @@ public final class ShopOledHook implements IXposedHookLoadPackage {
 
         sInInternalSet.set(Boolean.TRUE);
         try {
-            ColorStateList csl = gd.getColor();
             if (csl != null) {
-                int def = csl.getDefaultColor();
-                wasCta = isBrightSaturatedCta(def) || isSaturatedBrandFill(def)
-                        || (sIsZomatoGroup && isCard && luma(def) >= 195);
+                wasCta = isBrightSaturatedCta(defColor) || isSaturatedBrandFill(defColor)
+                        || (sIsZomatoGroup && isCard && luma(defColor) >= 195);
                 ColorStateList mapped = remapSurfaceCsl(csl, isCard, fullW);
                 if (mapped != csl) {
                     gd.setColor(mapped);
+                    defColor = mapped.getDefaultColor();
                     changed = true;
                 }
             }
@@ -885,6 +985,9 @@ public final class ShopOledHook implements IXposedHookLoadPackage {
             }
             if (changed && isCard && (b.isEmpty() || isCardSizedBox(b.width(), b.height()))) {
                 gd.setStroke(sDp1, wasCta ? CTA_BORDER : sAccentBoxBorder);
+            }
+            if (!b.isEmpty()) {
+                sPatchedGradSig.put(gd, (b.width() * 31) ^ defColor);
             }
         } catch (Throwable ignored) {
         } finally {
@@ -903,7 +1006,28 @@ public final class ShopOledHook implements IXposedHookLoadPackage {
                     styleAmazonSearchPill(v);
                     return;
                 }
-                if (isPinnedHeaderChrome(v) && param.args[0] != null) {
+                // CRITICAL AMAZON FIX: Even when TransparentNav calls setBackground(null), force solid #000000
+                // so PFLAG_SKIP_DRAW never lets the colored hero bleed through the header bands.
+                if (sIsAmazon && isAmazonSolidBlackHeaderBand(v)) {
+                    sInInternalSet.set(Boolean.TRUE);
+                    try {
+                        param.args[0] = new ColorDrawable(OLED_BLACK);
+                    } finally {
+                        sInInternalSet.remove();
+                    }
+                    return;
+                }
+                if (sIsZomato && isZomatoBodyCanvas(v) && param.args[0] != null) {
+                    sInInternalSet.set(Boolean.TRUE);
+                    try {
+                        param.args[0] = new ColorDrawable(OLED_BLACK);
+                    } finally {
+                        sInInternalSet.remove();
+                    }
+                    return;
+                }
+                // Frozen Flipkart behavior (never replace null on Flipkart tab_bar!)
+                if (sIsFlipkart && isPinnedHeaderChrome(v) && param.args[0] != null) {
                     sInInternalSet.set(Boolean.TRUE);
                     try {
                         param.args[0] = new ColorDrawable(OLED_BLACK);
@@ -927,7 +1051,8 @@ public final class ShopOledHook implements IXposedHookLoadPackage {
                     return;
                 }
                 int orig = (Integer) param.args[0];
-                int mapped = remapSurfaceColor(orig, false, isPinnedHeaderChrome(v));
+                boolean forceBlack = isPinnedHeaderChrome(v) || isZomatoBodyCanvas(v);
+                int mapped = remapSurfaceColor(orig, false, forceBlack);
                 if (mapped != orig) param.args[0] = mapped;
             }
         });
@@ -939,7 +1064,7 @@ public final class ShopOledHook implements IXposedHookLoadPackage {
                 ColorStateList orig = (ColorStateList) param.args[0];
                 if (orig == null) return;
                 View v = (View) param.thisObject;
-                boolean forceBlack = isPinnedHeaderChrome(v);
+                boolean forceBlack = isPinnedHeaderChrome(v) || isZomatoBodyCanvas(v);
                 String cls = v.getClass().getName();
                 boolean isButton = cls.contains("Button") || cls.contains("ZTag");
                 boolean isCard = !forceBlack && (isButton
@@ -966,16 +1091,18 @@ public final class ShopOledHook implements IXposedHookLoadPackage {
                 }
             });
 
-            // Paint solid #000000 backdrop on every Amazon header container BEFORE its children draw
-            safeHookMethod(ViewGroup.class, "dispatchDraw", Canvas.class, new XC_MethodHook() {
+            // Paint #000000 on XML-inflated header bands as soon as they attach (clears PFLAG_SKIP_DRAW)
+            safeHookMethod(View.class, "onAttachedToWindow", new XC_MethodHook() {
                 @Override
-                protected void beforeHookedMethod(MethodHookParam param) {
+                protected void afterHookedMethod(MethodHookParam param) {
                     if (!active()) return;
-                    ViewGroup vg = (ViewGroup) param.thisObject;
-                    if (!isPinnedHeaderChrome(vg)) return;
-                    Canvas c = (Canvas) param.args[0];
-                    if (c != null) {
-                        c.drawRect(0f, 0f, vg.getWidth(), vg.getHeight(), sBlackFillPaint);
+                    View v = (View) param.thisObject;
+                    if (isAmazonSearchPill(v)) {
+                        styleAmazonSearchPill(v);
+                    } else if (isAmazonSolidBlackHeaderBand(v)) {
+                        applySolidBlackBackground(v);
+                    } else if (v instanceof ImageView && isAmazonMonochromeIcon(v)) {
+                        tintAmazonIconDrawable((ImageView) v);
                     }
                 }
             });
@@ -992,6 +1119,19 @@ public final class ShopOledHook implements IXposedHookLoadPackage {
                         c.drawRect(0f, 0f, v.getWidth(), v.getHeight(), sBlackFillPaint);
                     }
                     param.setResult(null);
+                }
+            });
+        }
+
+        if (sIsZomato) {
+            safeHookMethod(View.class, "onAttachedToWindow", new XC_MethodHook() {
+                @Override
+                protected void afterHookedMethod(MethodHookParam param) {
+                    if (!active()) return;
+                    View v = (View) param.thisObject;
+                    if (isZomatoBodyCanvas(v)) {
+                        applySolidBlackBackground(v);
+                    }
                 }
             });
         }
@@ -1093,7 +1233,7 @@ public final class ShopOledHook implements IXposedHookLoadPackage {
             @Override
             protected void beforeHookedMethod(MethodHookParam param) {
                 if (!active()) return;
-                patchGradientDrawableOnce((GradientDrawable) param.thisObject);
+                patchGradientDrawable((GradientDrawable) param.thisObject);
             }
         });
 
@@ -1155,19 +1295,24 @@ public final class ShopOledHook implements IXposedHookLoadPackage {
     }
 
     // -------------------------------------------------------------------------
-    // Layer 3: Rapido (Frozen v1.4), Flipkart Header Kill, Zomato/District Mask-Safe Surfaces
+    // Layer 3: Rapido (Frozen), Flipkart (Frozen), District (Frozen) & Zomato Photo-Safe Canvas
     // -------------------------------------------------------------------------
     private static void wrapSurfaceDraw(Class<?> cls, String methodName) {
         if (cls == null) return;
         safeHookIfDeclared(cls, methodName, new Class<?>[]{Canvas.class}, new XC_MethodHook() {
             @Override
             protected void beforeHookedMethod(MethodHookParam param) {
-                if (active()) pushDepth(sSurfaceDrawDepth);
+                if (active() && isMainThread()) {
+                    pushDepth(sSurfaceDrawDepth);
+                    param.setObjectExtra("pushed", Boolean.TRUE);
+                }
             }
 
             @Override
             protected void afterHookedMethod(MethodHookParam param) {
-                if (inSurfaceDraw()) popDepth(sSurfaceDrawDepth);
+                if (Boolean.TRUE.equals(param.getObjectExtra("pushed"))) {
+                    popDepth(sSurfaceDrawDepth);
+                }
             }
         });
     }
@@ -1198,9 +1343,8 @@ public final class ShopOledHook implements IXposedHookLoadPackage {
     }
 
     private static boolean shouldInterceptCanvasShapes() {
-        if (!active() || inLottieSkip()) return false;
-        // Rapido stays 100% frozen on v1.4 Compose path; other apps ONLY inside wrapped surface drawables/ComposeView
-        return inSurfaceDraw() || sIsRapido;
+        if (!active() || inLottieSkip() || !isMainThread()) return false;
+        return inSurfaceDraw() || sIsRapido || sIsZomato;
     }
 
     private static int resolveShapePaint(Paint p, float w, float h, boolean allowBorder, boolean[] outDrawBorder, boolean[] outIsCta) {
@@ -1208,13 +1352,27 @@ public final class ShopOledHook implements IXposedHookLoadPackage {
         if (p == sBorderPaint || p == sCtaBorderPaint || p == sBlackFillPaint || p.getShader() != null) {
             return orig;
         }
-        // Protect rounded-corner image masks / PorterDuff compositing (prevents blacked-out Zomato photos)
         BlendMode bm = p.getBlendMode();
         if (p.getXfermode() != null || (bm != null && bm != BlendMode.SRC_OVER)) {
             return orig;
         }
         int alpha = orig & 0xFF000000;
         if (alpha == 0) return orig;
+
+        // Zomato outside wrapped drawables: ONLY intercept opaque dark-slate fills (protects photos/scrims/buttons)
+        if (sIsZomato && !inSurfaceDraw()) {
+            if (p.getStyle() != Paint.Style.FILL || (alpha >>> 24) < 245) return orig;
+            int y = luma(orig), d = satDelta(orig);
+            if (d > 36 || y < 8 || y > 54) return orig;
+            boolean fullW = isFullWidthBox(w);
+            boolean card = allowBorder && !fullW && isCardSizedBox(w, h);
+            if (fullW) return OLED_BLACK;
+            if (card) {
+                outDrawBorder[0] = true;
+                return CARD_BG_DARK;
+            }
+            return OLED_BLACK;
+        }
 
         if (isSmallIconBox(w, h)) {
             return remapIconColor(orig);
@@ -1249,7 +1407,7 @@ public final class ShopOledHook implements IXposedHookLoadPackage {
         XC_MethodHook drawColorHook = new XC_MethodHook() {
             @Override
             protected void beforeHookedMethod(MethodHookParam param) {
-                if (!active()) return;
+                if (!active() || !isMainThread()) return;
                 int orig = (Integer) param.args[0];
                 int mapped = remapSurfaceColor(orig, false, false);
                 if (mapped != orig) param.args[0] = mapped;
@@ -1474,14 +1632,13 @@ public final class ShopOledHook implements IXposedHookLoadPackage {
             wrapSurfaceDraw(LayerDrawable.class, "draw");
         }
 
-        // Wrap AndroidComposeView.dispatchDraw for Rapido (frozen) and Zomato's Compose floating bottom bar
         Class<?> composeCls = XposedHelpers.findClassIfExists("androidx.compose.ui.platform.AndroidComposeView", cl);
-        if (composeCls != null && (sIsRapido || PKG_ZOMATO.equals(sIsZomatoGroup ? PKG_ZOMATO : ""))) {
+        if (composeCls != null && (sIsRapido || sIsZomato)) {
             wrapSurfaceDraw(composeCls, "dispatchDraw");
         }
 
         if (sIsFlipkart) {
-            // Kill Flipkart's full-width (1440x1520) WrappedLottieAnimationView dynamic blue confetti header
+            // Frozen v1.6 Flipkart header kill
             Class<?> fkLottie = XposedHelpers.findClassIfExists(
                     "com.airbnb.android.react.lottie.WrappedLottieAnimationView", cl);
             if (fkLottie != null) {
@@ -1517,12 +1674,17 @@ public final class ShopOledHook implements IXposedHookLoadPackage {
                             param.setResult(null);
                             return;
                         }
-                        pushDepth(sSurfaceDrawDepth);
+                        if (isMainThread()) {
+                            pushDepth(sSurfaceDrawDepth);
+                            param.setObjectExtra("pushed", Boolean.TRUE);
+                        }
                     }
 
                     @Override
                     protected void afterHookedMethod(MethodHookParam param) {
-                        if (inSurfaceDraw()) popDepth(sSurfaceDrawDepth);
+                        if (Boolean.TRUE.equals(param.getObjectExtra("pushed"))) {
+                            popDepth(sSurfaceDrawDepth);
+                        }
                     }
                 });
             }
@@ -1533,11 +1695,14 @@ public final class ShopOledHook implements IXposedHookLoadPackage {
                     @Override
                     protected void beforeHookedMethod(MethodHookParam param) {
                         pushDepth(sLottieSkipDepth);
+                        param.setObjectExtra("pushed", Boolean.TRUE);
                     }
 
                     @Override
                     protected void afterHookedMethod(MethodHookParam param) {
-                        popDepth(sLottieSkipDepth);
+                        if (Boolean.TRUE.equals(param.getObjectExtra("pushed"))) {
+                            popDepth(sLottieSkipDepth);
+                        }
                     }
                 });
             }
@@ -1548,7 +1713,7 @@ public final class ShopOledHook implements IXposedHookLoadPackage {
     }
 
     // -------------------------------------------------------------------------
-    // Layer 4: Contrast-Safe Readable Text + Safe Monochrome Icons (Zero GradientDrawable Poisoning)
+    // Layer 4: Contrast-Safe Readable Text + Monochrome Icons (Zero Redraw Loops)
     // -------------------------------------------------------------------------
     private static boolean isBackgroundContainerDrawable(Drawable d) {
         return d instanceof GradientDrawable
@@ -1561,7 +1726,7 @@ public final class ShopOledHook implements IXposedHookLoadPackage {
     }
 
     private static int classifySmallDarkIcon(Drawable d, int drawW, int drawH) {
-        if (d == null || sIsZomatoGroup || Looper.myLooper() != Looper.getMainLooper()) return ICON_KEEP;
+        if (d == null || sIsZomatoGroup || !isMainThread()) return ICON_KEEP;
 
         int w = (drawW > 0) ? drawW : d.getIntrinsicWidth();
         int h = (drawH > 0) ? drawH : d.getIntrinsicHeight();
@@ -1671,7 +1836,7 @@ public final class ShopOledHook implements IXposedHookLoadPackage {
                     int mapped = remapTextColor(orig);
                     if (mapped != orig) param.args[0] = mapped;
                 } else if (sIsRapido) {
-                    // Frozen v1.4 Compose path strictly for Rapido
+                    // Frozen v1.4/v1.6 Compose path strictly for Rapido
                     Paint p = (Paint) param.thisObject;
                     if (p == sBorderPaint || p == sCtaBorderPaint || p == sBlackFillPaint) return;
                     int orig = (Integer) param.args[0];
@@ -1692,7 +1857,7 @@ public final class ShopOledHook implements IXposedHookLoadPackage {
                     int mapped = remapTextColor(orig);
                     if (mapped != orig) param.args[0] = Color.pack(mapped);
                 } else if (sIsRapido) {
-                    // Frozen v1.4 Compose path strictly for Rapido
+                    // Frozen v1.4/v1.6 Compose path strictly for Rapido
                     Paint p = (Paint) param.thisObject;
                     if (p == sBorderPaint || p == sCtaBorderPaint || p == sBlackFillPaint) return;
                     int mapped = remapSurfaceColor(orig, false, false);
@@ -1778,13 +1943,26 @@ public final class ShopOledHook implements IXposedHookLoadPackage {
             }
         });
 
+        if (sIsAmazon) {
+            XC_MethodHook amzImgSetHook = new XC_MethodHook() {
+                @Override
+                protected void afterHookedMethod(MethodHookParam param) {
+                    if (!active()) return;
+                    ImageView iv = (ImageView) param.thisObject;
+                    if (isAmazonMonochromeIcon(iv)) tintAmazonIconDrawable(iv);
+                }
+            };
+            safeHookMethod(ImageView.class, "setImageDrawable", Drawable.class, amzImgSetHook);
+            safeHookMethod(ImageView.class, "setImageResource", int.class, amzImgSetHook);
+        }
+
         safeHookMethod(ImageView.class, "onDraw", Canvas.class, new XC_MethodHook() {
             @Override
             protected void beforeHookedMethod(MethodHookParam param) {
                 if (!active()) return;
                 ImageView iv = (ImageView) param.thisObject;
 
-                // Flipkart: block any full-width (1440px) top-pinned header backdrop image/Lottie
+                // Frozen v1.6 Flipkart header kill
                 if (sIsFlipkart && isFullWidthBox(iv.getWidth())
                         && iv.getHeight() >= Math.round(120f * sDensity)
                         && iv.getHeight() <= Math.round(580f * sDensity)) {
@@ -1797,15 +1975,12 @@ public final class ShopOledHook implements IXposedHookLoadPackage {
                     }
                 }
 
-                // Amazon: force crisp #E6E6E6 on known monochrome top/bottom chrome icons (handles HARDWARE bitmaps)
+                // Amazon: mutate & tint Drawable directly (zero invalidate() redraw loop, catches async icon swaps)
                 if (sIsAmazon && isAmazonMonochromeIcon(iv)) {
-                    if (iv.getColorFilter() != sLightIconFilter) {
-                        iv.setColorFilter(sLightIconFilter);
-                    }
+                    tintAmazonIconDrawable(iv);
                     return;
                 }
 
-                // Zomato & District already run native dark mode with light icons — never lift their ImageViews
                 if (sIsZomatoGroup) return;
 
                 if (iv.getColorFilter() != null) return;
@@ -1841,7 +2016,7 @@ public final class ShopOledHook implements IXposedHookLoadPackage {
     }
 
     // -------------------------------------------------------------------------
-    // Layer 4b: Rapido Google Maps (Frozen v1.4 Working Implementation)
+    // Layer 4b: Rapido Google Maps (Frozen v1.4/v1.6 Working Implementation)
     // -------------------------------------------------------------------------
     private static Object getMapStyleOptionsInstance(ClassLoader cl) {
         if (sCachedMapStyleOptions != null) return sCachedMapStyleOptions;
@@ -1994,7 +2169,7 @@ public final class ShopOledHook implements IXposedHookLoadPackage {
     }
 
     // -------------------------------------------------------------------------
-    // Layer 5: WebView Engine (Amazon Saturated Backdrop + Upper Hero Blocker)
+    // Layer 5: WebView Engine (Fixed isProd Check, Higher DOM Cap & Late Hydration)
     // -------------------------------------------------------------------------
     private static void hookWebViewClientHierarchy(Class<?> startCls) {
         if (startCls == null || sClientInjectHook == null) return;
@@ -2136,7 +2311,7 @@ public final class ShopOledHook implements IXposedHookLoadPackage {
             wv.post(() -> injectShopWeb(wv, hintUrl, via, 0L));
             wv.postDelayed(() -> injectShopWeb(wv, hintUrl, via + "+400", 0L), 400L);
             wv.postDelayed(() -> injectShopWeb(wv, hintUrl, via + "+1300", 0L), 1300L);
-            wv.postDelayed(() -> injectShopWeb(wv, hintUrl, via + "+2800", 0L), 2800L);
+            wv.postDelayed(() -> injectShopWeb(wv, hintUrl, via + "+3000", 0L), 3000L);
         } catch (Throwable ignored) {}
     }
 
@@ -2193,12 +2368,13 @@ public final class ShopOledHook implements IXposedHookLoadPackage {
         safeHookMethod(Activity.class, "onWindowFocusChanged", boolean.class, new XC_MethodHook() {
             @Override
             protected void afterHookedMethod(MethodHookParam param) {
-                if (!active() || !Boolean.TRUE.equals(param.args[0])) return;
+                if (!Boolean.TRUE.equals(param.args[0])) return;
                 Activity act = (Activity) param.thisObject;
-                if (act != null && act.getWindow() != null) {
-                    applyOledWindowBars(act);
-                    scanTreeForWebViews(act.getWindow().getDecorView(), "focus");
-                }
+                if (act == null) return;
+                sInPaymentActivity = isPaymentActivity(act.getClass().getName());
+                if (!active() || act.getWindow() == null) return;
+                applyOledWindowBars(act);
+                scanTreeForWebViews(act.getWindow().getDecorView(), "focus");
             }
         });
 
@@ -2267,9 +2443,9 @@ public final class ShopOledHook implements IXposedHookLoadPackage {
                 + "var rootEl=document.documentElement||document.body;"
                 + "if(!rootEl)return 'wait:noroot';"
                 + "var isAmz=" + amzFlag + ";"
-                + "var isProd=!!document.querySelector('#dp,#ppd,#dp-container,#search,.s-main-slot');"
+                + "var isProd=/^\\/(dp|gp\\/product|s)\\b/i.test(location.pathname||'')||!!document.querySelector('#dp,#ppd,#dp-container,.s-main-slot');"
                 + "var css='"
-                + "html,body,#a-page,#pageContent,#dp,#ppd,#search,.s-main-slot,.a-container,#nav-main,#navbar-main,#nav-subnav,"
+                + "html,body,#a-page,#pageContent,#dp,#ppd,.s-main-slot,.a-container,#nav-main,#navbar-main,#nav-subnav,"
                 + "#gw-mobile-detail-page,#gwm-Deck-atf,#gw-layout,header,nav,footer,[role=\"main\"],[role=\"banner\"],[role=\"navigation\"]{"
                 + "background:#000!important;background-color:#000!important;background-image:none!important;color:#ededed;}"
                 + "img,picture,video,canvas,.s-image,.a-dynamic-image,[data-soled-card] *{"
@@ -2290,7 +2466,6 @@ public final class ShopOledHook implements IXposedHookLoadPackage {
                 + "[data-soled-cta=\"1\"],[data-soled-cta=\"1\"] *{background-color:" + ctaDark + "!important;color:#f2f2f2!important;border-color:" + ctaBorder + "!important;}"
                 + "hr,.a-divider-inner{border-color:#262626!important;background:none!important;}"
                 + "';"
-                // Hide Amazon homepage sponsored hero carousel & ad slots so top chrome stays pure OLED black
                 + "if(isAmz&&!isProd){css+='"
                 + "#gw-mobile-herotator,#gwm-Card-hero,.gwm-Hero,[id*=\"herotator\"],[data-cel-widget*=\"herotator\"],"
                 + "[cel_widget_id*=\"herotator\"],[data-cel-widget*=\"gw-mobile-hero\"],[cel_widget_id*=\"gw-mobile-hero\"],"
@@ -2321,17 +2496,23 @@ public final class ShopOledHook implements IXposedHookLoadPackage {
                 + "if(d>=38)return y>=110?'" + accLight + "':'" + accMid + "';"
                 + "if(y>=145)return null;"
                 + "return y<=76?'#f2f2f2':'#b8b8b8';}"
+                + "function isKeepSection(txt){"
+                + "return txt.indexOf('keep shopping')>=0||txt.indexOf('continue shopping')>=0||txt.indexOf('buy again')>=0||txt.indexOf('deals for you')>=0||txt.indexOf('lists and registries')>=0;}"
                 + "function hideAmzUpperHero(){"
                 + "if(!isAmz||isProd)return;"
-                + "var decks=document.querySelectorAll('#gwm-Deck-atf,#gw-layout,.gwm-Deck');"
-                + "for(var d=0;d<decks.length;d++){var kids=decks[d].children;"
-                + "for(var i=0;i<kids.length&&i<3;i++){var k=kids[i];"
-                + "if(!k||k.hasAttribute('data-soled-hide-hero'))continue;"
-                + "var txt=(k.innerText||'').toLowerCase();"
-                + "if(txt.indexOf('keep shopping')>=0||txt.indexOf('continue shopping')>=0||txt.indexOf('buy again')>=0||txt.indexOf('deals for you')>=0)continue;"
-                + "var r=k.getBoundingClientRect();"
-                + "if(r.height>170&&r.top<520&&(k.querySelector('.a-carousel,video,[class*=\"hero\"],[id*=\"hero\"],[class*=\"banner\"]')||i===0)){"
-                + "k.setAttribute('data-soled-hide-hero','1');}}}}"
+                + "var cars=document.querySelectorAll('.a-carousel-container,[class*=\"carousel\"],[data-cel-widget*=\"gw-\"],[cel_widget_id*=\"gw-\"],[data-csa-c-slot-id*=\"hero\"]');"
+                + "for(var i=0;i<cars.length;i++){var el=cars[i];"
+                + "if(!el||el.hasAttribute('data-soled-hide-hero'))continue;"
+                + "var r=el.getBoundingClientRect();"
+                + "if(r.height<180||r.width<260||r.top<-50||r.top>540)continue;"
+                + "var txt=(el.innerText||'').toLowerCase();"
+                + "if(isKeepSection(txt))continue;"
+                + "var box=el;"
+                + "while(box.parentElement&&box.parentElement!==document.body){"
+                + "var pr=box.parentElement.getBoundingClientRect();"
+                + "var ptxt=(box.parentElement.innerText||'').toLowerCase();"
+                + "if(pr.height<=r.height+70&&!isKeepSection(ptxt))box=box.parentElement;else break;}"
+                + "box.setAttribute('data-soled-hide-hero','1');}}"
                 + "function tagCards(){"
                 + "var sel='.s-result-item[data-asin]:not([data-asin=\"\"]),.a-cardui,.a-box,.puis-card-container,"
                 + ".s-card-container,#buybox,#corePriceDisplay_desktop_feature_div,.a-carousel-card,[data-id]';"
@@ -2386,12 +2567,13 @@ public final class ShopOledHook implements IXposedHookLoadPackage {
                 + "for(var s=0;s<svgW.length;s++){svgW[s][0].style.setProperty(svgW[s][1],svgW[s][2],'important');}}"
                 + "window.__sOledRun=function(root){if(!root||root.nodeType!==1)return;q.add(root);"
                 + "var ch=root.querySelectorAll('div,section,article,header,nav,footer,main,aside,a,span,p,h1,h2,h3,h4,li,td,th,button,label,strong,b,svg,path');"
-                + "for(var i=0;i<ch.length&&i<750;i++){var c=ch[i];q.add(c);if(c.shadowRoot)window.__sOledRun(c.shadowRoot);}"
+                + "for(var i=0;i<ch.length&&i<3500;i++){var c=ch[i];q.add(c);if(c.shadowRoot)window.__sOledRun(c.shadowRoot);}"
                 + "if(!raf)raf=requestAnimationFrame(flush);};"
                 + "new MutationObserver(function(ms){for(var i=0;i<ms.length;i++){var ad=ms[i].addedNodes;"
                 + "for(var j=0;j<ad.length;j++)if(ad[j].nodeType===1)window.__sOledRun(ad[j]);}})"
                 + ".observe(rootEl,{childList:true,subtree:true});"
                 + "window.addEventListener('scroll',function(){if(document.body)window.__sOledRun(document.body);},{passive:true});"
+                + "var ticks=0,iv=setInterval(function(){if(document.body)window.__sOledRun(document.body);if(++ticks>=4)clearInterval(iv);},1500);"
                 + "}"
                 + "window.__sOledRun(document.body||rootEl);"
                 + "return 'ok:'+mode+':els='+(document.body?document.body.getElementsByTagName('*').length:0)+':cards='+document.querySelectorAll('[data-soled-card]').length+':hidden='+document.querySelectorAll('[data-soled-hide-hero]').length;"
