@@ -10,8 +10,8 @@ android {
         applicationId = "com.neeraj.shopoled"
         minSdk = 31
         targetSdk = 35
-        versionCode = 190
-        versionName = "1.9"
+        versionCode = 200
+        versionName = "2.0"
     }
 
     buildTypes {
