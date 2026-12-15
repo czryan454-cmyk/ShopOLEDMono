@@ -26,6 +26,8 @@ import android.graphics.drawable.BitmapDrawable;
 import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
+import android.graphics.drawable.LayerDrawable;
+import android.graphics.drawable.RippleDrawable;
 import android.graphics.drawable.ShapeDrawable;
 import android.os.Bundle;
 import android.os.Looper;
@@ -98,7 +100,6 @@ public final class ShopOledHook implements IXposedHookLoadPackage {
             new int[]{}
     };
 
-    // OLED Monochrome Google Maps JSON style (pure black land, subtle charcoal roads, crisp silver labels)
     private static final String OLED_MONO_MAP_JSON =
             "["
             + "{\"elementType\":\"geometry\",\"stylers\":[{\"color\":\"#000000\"}]},"
@@ -206,9 +207,7 @@ public final class ShopOledHook implements IXposedHookLoadPackage {
         initMetricsAndPaints();
 
         hookLifecycleAndBars();
-        if (sIsZomatoGroup) {
-            hookDarkOledResources();
-        }
+        hookResourcesAndThemes();
         hookHeaderContainersAndSurfaces(lpparam.classLoader);
         hookReactNativeComposeAndDrawables(lpparam.classLoader);
         hookReadableTextAndMonochromeIcons();
@@ -217,7 +216,7 @@ public final class ShopOledHook implements IXposedHookLoadPackage {
         }
         hookShopWebViews();
 
-        XposedBridge.log(TAG + "v1.3 active in " + proc
+        XposedBridge.log(TAG + "v1.4 active in " + proc
                 + " (mode=" + (sIsZomatoGroup ? "DarkOLED" : "LightOLED")
                 + " ok=" + sHooksOk.get() + " fail=" + sHooksFail.get()
                 + " accent=" + hexRgb(sAccentLight)
@@ -246,7 +245,6 @@ public final class ShopOledHook implements IXposedHookLoadPackage {
         sBlackFillPaint.setStyle(Paint.Style.FILL);
         sBlackFillPaint.setColor(OLED_BLACK);
 
-        // GPU fallback matrix: grayscale + invert + contrast stretch (white land -> #000000, dark street text -> silver)
         ColorMatrix cm = new ColorMatrix(new float[]{
                 -0.33f, -0.65f, -0.12f, 0f, 268f,
                 -0.33f, -0.65f, -0.12f, 0f, 268f,
@@ -370,8 +368,6 @@ public final class ShopOledHook implements IXposedHookLoadPackage {
 
     // -------------------------------------------------------------------------
     // Color & Geometry Helpers (Unified Dark Monochrome OLED Ramp)
-    // All CTA pills map to #242424 + crisp border so EVERY surface is dark and
-    // EVERY text element stays crisp #F2F2F2/#B8B8B8 with zero contrast failures.
     // -------------------------------------------------------------------------
     private static int luma(int c) {
         int r = (c >>> 16) & 0xFF;
@@ -394,9 +390,12 @@ public final class ShopOledHook implements IXposedHookLoadPackage {
     }
 
     private static boolean isSmallIconBox(float w, float h) {
-        float maxPx = 42f * sDensity;
         float minPx = 3f * sDensity;
-        return w >= minPx && h >= minPx && w <= maxPx && h <= maxPx;
+        if (w < minPx || h < minPx) return false;
+        // Standard UI icons (bottom tabs, search lens/mic/camera, Amazon category tabs up to 56dp)
+        if (w <= 56f * sDensity && h <= 56f * sDensity) return true;
+        // Compact wide monochrome wordmark logos (e.g., Flipkart logo pill <= 112dp x 34dp)
+        return w <= 112f * sDensity && h <= 34f * sDensity;
     }
 
     private static boolean isCardSizedBox(float w, float h) {
@@ -427,7 +426,6 @@ public final class ShopOledHook implements IXposedHookLoadPackage {
         return y >= 160 && d <= 130;
     }
 
-    // Remaps backgrounds/cards/CTA surfaces cleanly into #000000 / #0C0C0C / #242424
     private static int remapSurfaceColor(int color, boolean isCard, boolean forceFullBleedBlack) {
         final int alpha = color & 0xFF000000;
         if (alpha == 0) return color;
@@ -441,10 +439,9 @@ public final class ShopOledHook implements IXposedHookLoadPackage {
         int out = color;
 
         if (sIsZomatoGroup) {
-            // Dark-to-OLED for Zomato (#17171C) & District (#131316 / dark indigo)
-            if (d <= 42 && y <= 82) {
+            // Dark-to-OLED for Zomato (#17171C / #25252A) & District (#131316)
+            if (d <= 42 && y <= 84) {
                 if (y <= 34 && !isCard) out = alpha;
-                else if (y <= 34) out = alpha | (CARD_BG_DARK & 0x00FFFFFF);
                 else out = alpha | (CARD_BG_DARK & 0x00FFFFFF);
             } else if (isBrightSaturatedCta(color) || isSaturatedBrandFill(color)) {
                 out = alpha | (CTA_DARK_BG & 0x00FFFFFF);
@@ -466,7 +463,6 @@ public final class ShopOledHook implements IXposedHookLoadPackage {
         return out;
     }
 
-    // Because ALL surfaces/CTAs are dark, every text color cleanly lifts to crisp high-contrast monochrome
     private static int remapTextColor(int color) {
         final int alpha = color & 0xFF000000;
         if (alpha == 0) return color;
@@ -588,6 +584,12 @@ public final class ShopOledHook implements IXposedHookLoadPackage {
 
     private static boolean isAmazonBlurView(View v) {
         return sIsAmazon && "blur_view".equals(getEntryNameCached(v));
+    }
+
+    private static boolean isAmazonProgramRoot(View v) {
+        if (!sIsAmazon) return false;
+        String idName = getEntryNameCached(v);
+        return "program_root".equals(idName) || "program_container".equals(idName);
     }
 
     private static boolean isPinnedHeaderChrome(View v) {
@@ -712,31 +714,31 @@ public final class ShopOledHook implements IXposedHookLoadPackage {
     }
 
     // -------------------------------------------------------------------------
-    // Layer 1b: Zomato & District Dark-to-OLED Resource, TypedArray & CSL Layer
+    // Layer 1b: Resources, TypedArray & ColorStateList (All 5 Apps)
     // -------------------------------------------------------------------------
-    private static int remapDarkOledResourceColor(int color) {
+    private static int remapResourceValue(int color) {
         final int alpha = color & 0xFF000000;
         if (alpha == 0) return color;
         final int rgb = color & 0x00FFFFFF;
         if (rgb == 0x000000 || rgb == 0xFFFFFF) return color;
 
-        int y = luma(color);
-        int d = satDelta(color);
-
-        // Dark charcoal / slate / indigo surfaces -> true OLED #000000 canvas + #0E0E0E cards
-        if (d <= 42 && y <= 82) {
-            if (y <= 34) return alpha; // #000000
-            return alpha | (CARD_BG_DARK & 0x00FFFFFF);
+        if (sIsZomatoGroup) {
+            int y = luma(color);
+            int d = satDelta(color);
+            if (d <= 42 && y <= 84) {
+                if (y <= 34) return alpha;
+                return alpha | (CARD_BG_DARK & 0x00FFFFFF);
+            }
+            if (d >= 52) {
+                if (y >= 140) return alpha | (sAccentLight & 0x00FFFFFF);
+                if (y >= 82)  return alpha | (sAccentMid & 0x00FFFFFF);
+                return alpha | (sAccentContainer & 0x00FFFFFF);
+            }
+            return color;
         }
 
-        // Saturated brand accents (Zomato red, veg green, District purple/gold) -> ColorBlendr monochrome
-        if (d >= 52) {
-            if (y >= 140) return alpha | (sAccentLight & 0x00FFFFFF);
-            if (y >= 82)  return alpha | (sAccentMid & 0x00FFFFFF);
-            return alpha | (sAccentContainer & 0x00FFFFFF);
-        }
-
-        return color;
+        // LightOLED apps (Amazon, Flipkart, Rapido): remap light/pastel surfaces & brand fills, leave dark text intact
+        return remapSurfaceColor(color, false, false);
     }
 
     private static int getResDecision(Resources res, int resId) {
@@ -754,7 +756,7 @@ public final class ShopOledHook implements IXposedHookLoadPackage {
         return dec;
     }
 
-    private static void hookDarkOledResources() {
+    private static void hookResourcesAndThemes() {
         XC_MethodHook resColorHook = new XC_MethodHook() {
             @Override
             protected void afterHookedMethod(MethodHookParam param) {
@@ -764,7 +766,7 @@ public final class ShopOledHook implements IXposedHookLoadPackage {
                 int id = (Integer) param.args[0];
                 if (getResDecision((Resources) param.thisObject, id) == RES_KEEP) return;
                 int orig = (Integer) r;
-                int mapped = remapDarkOledResourceColor(orig);
+                int mapped = remapResourceValue(orig);
                 if (mapped != orig) param.setResult(mapped);
             }
         };
@@ -780,7 +782,7 @@ public final class ShopOledHook implements IXposedHookLoadPackage {
                 int orig = (Integer) r;
                 int defVal = (Integer) param.args[1];
                 if (orig == defVal) return;
-                int mapped = remapDarkOledResourceColor(orig);
+                int mapped = remapResourceValue(orig);
                 if (mapped != orig) param.setResult(mapped);
             }
         });
@@ -792,7 +794,7 @@ public final class ShopOledHook implements IXposedHookLoadPackage {
                 Object r = param.getResult();
                 if (!(r instanceof Integer)) return;
                 int orig = (Integer) r;
-                int mapped = remapDarkOledResourceColor(orig);
+                int mapped = remapResourceValue(orig);
                 if (mapped != orig) param.setResult(mapped);
             }
         };
@@ -863,7 +865,6 @@ public final class ShopOledHook implements IXposedHookLoadPackage {
     }
 
     private static void hookHeaderContainersAndSurfaces(ClassLoader cl) {
-        // Hard-lock Amazon top bar containers & blur_view to solid #000000
         XC_MethodHook bgDrawableHook = new XC_MethodHook() {
             @Override
             protected void beforeHookedMethod(MethodHookParam param) {
@@ -918,17 +919,32 @@ public final class ShopOledHook implements IXposedHookLoadPackage {
             }
         });
 
-        // Paint solid #000000 backdrop behind Amazon's transparent header containers before their children draw
         if (sIsAmazon) {
             safeHookMethod(ViewGroup.class, "dispatchDraw", Canvas.class, new XC_MethodHook() {
                 @Override
                 protected void beforeHookedMethod(MethodHookParam param) {
                     if (!active()) return;
                     ViewGroup vg = (ViewGroup) param.thisObject;
-                    if (!isPinnedHeaderChrome(vg)) return;
                     Canvas c = (Canvas) param.args[0];
-                    if (c != null) {
+                    if (c == null) return;
+
+                    if (isPinnedHeaderChrome(vg)) {
                         c.drawRect(0f, 0f, vg.getWidth(), vg.getHeight(), sBlackFillPaint);
+                        return;
+                    }
+
+                    // Paint solid #000000 across the top chrome zone of program_root before header children draw
+                    if (isAmazonProgramRoot(vg)) {
+                        int maxHeaderBottom = Math.round(190f * sDensity);
+                        int cap = Math.round(330f * sDensity);
+                        for (int i = 0, n = vg.getChildCount(); i < n; i++) {
+                            View ch = vg.getChildAt(i);
+                            if (ch != null && ch.getVisibility() == View.VISIBLE && isPinnedHeaderChrome(ch)) {
+                                int b = ch.getBottom();
+                                if (b > maxHeaderBottom && b <= cap) maxHeaderBottom = b;
+                            }
+                        }
+                        c.drawRect(0f, 0f, vg.getWidth(), maxHeaderBottom, sBlackFillPaint);
                     }
                 }
             });
@@ -1082,19 +1098,6 @@ public final class ShopOledHook implements IXposedHookLoadPackage {
                     }
                 });
 
-        XC_MethodHook canvasColorHook = new XC_MethodHook() {
-            @Override
-            protected void beforeHookedMethod(MethodHookParam param) {
-                if (!active()) return;
-                int orig = (Integer) param.args[0];
-                int mapped = remapSurfaceColor(orig, false, false);
-                if (mapped != orig) param.args[0] = mapped;
-            }
-        };
-        safeHookMethod(Canvas.class, "drawColor", int.class, canvasColorHook);
-        safeHookMethod(Canvas.class, "drawColor", int.class, PorterDuff.Mode.class, canvasColorHook);
-        safeHookMethod(Canvas.class, "drawColor", int.class, BlendMode.class, canvasColorHook);
-
         Class<?> cardCls = XposedHelpers.findClassIfExists("androidx.cardview.widget.CardView", cl);
         if (cardCls != null) {
             safeHookIfDeclared(cardCls, "setCardBackgroundColor", new Class<?>[]{int.class}, new XC_MethodHook() {
@@ -1119,7 +1122,7 @@ public final class ShopOledHook implements IXposedHookLoadPackage {
     }
 
     // -------------------------------------------------------------------------
-    // Layer 3: Flipkart Lottie/Gradient Header Kill + RN Fabric + Jetpack Compose Shapes
+    // Layer 3: BaseRecordingCanvas + Canvas + Compose + RN Fabric + Drawables
     // -------------------------------------------------------------------------
     private static void wrapSurfaceDraw(Class<?> cls, String methodName) {
         if (cls == null) return;
@@ -1165,7 +1168,6 @@ public final class ShopOledHook implements IXposedHookLoadPackage {
         return active() && !inLottieSkip() && (inSurfaceDraw() || sIsComposeApp);
     }
 
-    // Geometry-aware shape color resolver: lifts small dark icons, darkens surfaces, frames cards & CTAs
     private static int resolveShapePaint(Paint p, float w, float h, boolean allowBorder, boolean[] outDrawBorder, boolean[] outIsCta) {
         int orig = p.getColor();
         if (p == sBorderPaint || p == sCtaBorderPaint || p == sBlackFillPaint || p.getShader() != null) {
@@ -1174,12 +1176,10 @@ public final class ShopOledHook implements IXposedHookLoadPackage {
         int alpha = orig & 0xFF000000;
         if (alpha == 0) return orig;
 
-        // Small UI icon (Compose ImageVector, checkmarks, search lens, nav icons <= 42dp)
         if (isSmallIconBox(w, h)) {
             return remapIconColor(orig);
         }
 
-        // Stroke borders/dividers
         if (p.getStyle() == Paint.Style.STROKE) {
             int y = luma(orig), d = satDelta(orig);
             if ((sIsZomatoGroup && d <= 36 && y >= 38 && y <= 125)
@@ -1202,105 +1202,24 @@ public final class ShopOledHook implements IXposedHookLoadPackage {
         return mapped;
     }
 
-    private static void hookReactNativeComposeAndDrawables(ClassLoader cl) {
-        String[] surfaceDrawables = new String[]{
-                "com.facebook.react.uimanager.drawable.BackgroundDrawable",
-                "com.facebook.react.uimanager.drawable.CSSBackgroundDrawable",
-                "com.facebook.react.uimanager.drawable.CompositeBackgroundDrawable",
-                "com.facebook.react.views.view.ReactViewBackgroundDrawable",
-                "com.google.android.material.shape.MaterialShapeDrawable"
+    private static void installCanvasShapeHooksOnClass(Class<?> canvasCls) {
+        if (canvasCls == null) return;
+
+        XC_MethodHook drawColorHook = new XC_MethodHook() {
+            @Override
+            protected void beforeHookedMethod(MethodHookParam param) {
+                if (!active()) return;
+                int orig = (Integer) param.args[0];
+                int mapped = remapSurfaceColor(orig, false, false);
+                if (mapped != orig) param.args[0] = mapped;
+            }
         };
-        for (String name : surfaceDrawables) {
-            Class<?> c = XposedHelpers.findClassIfExists(name, cl);
-            if (c != null) {
-                hookRnColorSetters(c);
-                wrapSurfaceDraw(c, "draw");
-            }
-        }
-        wrapSurfaceDraw(ShapeDrawable.class, "draw");
+        safeHookIfDeclared(canvasCls, "drawColor", new Class<?>[]{int.class}, drawColorHook);
+        safeHookIfDeclared(canvasCls, "drawColor", new Class<?>[]{int.class, PorterDuff.Mode.class}, drawColorHook);
+        safeHookIfDeclared(canvasCls, "drawColor", new Class<?>[]{int.class, BlendMode.class}, drawColorHook);
 
-        // Wrap AndroidComposeView.dispatchDraw so Compose apps always enter surface mode cleanly
-        Class<?> composeCls = XposedHelpers.findClassIfExists("androidx.compose.ui.platform.AndroidComposeView", cl);
-        if (composeCls != null) {
-            wrapSurfaceDraw(composeCls, "dispatchDraw");
-        }
-
-        // Flipkart dynamic colorful header: kill full-width WrappedLottieAnimationView (0,0-1440,1520) & LinearGradientView
-        if (sIsFlipkart) {
-            Class<?> fkLottie = XposedHelpers.findClassIfExists(
-                    "com.airbnb.android.react.lottie.WrappedLottieAnimationView", cl);
-            if (fkLottie != null) {
-                XC_MethodHook lottieHeaderKill = new XC_MethodHook() {
-                    @Override
-                    protected void beforeHookedMethod(MethodHookParam param) {
-                        if (!active()) return;
-                        View v = (View) param.thisObject;
-                        if (isFullWidthBox(v.getWidth()) && v.getHeight() >= Math.round(120f * sDensity)) {
-                            Canvas c = (Canvas) param.args[0];
-                            if (c != null) c.drawRect(0f, 0f, v.getWidth(), v.getHeight(), sBlackFillPaint);
-                            param.setResult(null);
-                        }
-                    }
-                };
-                safeHookIfDeclared(fkLottie, "onDraw", new Class<?>[]{Canvas.class}, lottieHeaderKill);
-                safeHookIfDeclared(fkLottie.getSuperclass(), "onDraw", new Class<?>[]{Canvas.class}, new XC_MethodHook() {
-                    @Override
-                    protected void beforeHookedMethod(MethodHookParam param) {
-                        if (!active() || !fkLottie.isInstance(param.thisObject)) return;
-                        View v = (View) param.thisObject;
-                        if (isFullWidthBox(v.getWidth()) && v.getHeight() >= Math.round(120f * sDensity)) {
-                            Canvas c = (Canvas) param.args[0];
-                            if (c != null) c.drawRect(0f, 0f, v.getWidth(), v.getHeight(), sBlackFillPaint);
-                            param.setResult(null);
-                        }
-                    }
-                });
-            }
-
-            Class<?> fkGradView = XposedHelpers.findClassIfExists(
-                    "com.flipkart.reactuimodules.reusableviews.lineargradient.LinearGradientView", cl);
-            if (fkGradView != null) {
-                safeHookIfDeclared(fkGradView, "onDraw", new Class<?>[]{Canvas.class}, new XC_MethodHook() {
-                    @Override
-                    protected void beforeHookedMethod(MethodHookParam param) {
-                        if (!active()) return;
-                        View v = (View) param.thisObject;
-                        Canvas c = (Canvas) param.args[0];
-                        if (c != null && isFullWidthBox(v.getWidth())) {
-                            c.drawRect(0f, 0f, v.getWidth(), v.getHeight(), sBlackFillPaint);
-                            param.setResult(null);
-                            return;
-                        }
-                        pushDepth(sSurfaceDrawDepth);
-                    }
-
-                    @Override
-                    protected void afterHookedMethod(MethodHookParam param) {
-                        if (inSurfaceDraw()) popDepth(sSurfaceDrawDepth);
-                    }
-                });
-            }
-        } else {
-            // Protect decorative Lottie illustrations in Zomato/District/Rapido from shape remapping
-            Class<?> lottieCls = XposedHelpers.findClassIfExists("com.airbnb.lottie.LottieAnimationView", cl);
-            if (lottieCls != null) {
-                safeHookIfDeclared(lottieCls, "onDraw", new Class<?>[]{Canvas.class}, new XC_MethodHook() {
-                    @Override
-                    protected void beforeHookedMethod(MethodHookParam param) {
-                        pushDepth(sLottieSkipDepth);
-                    }
-
-                    @Override
-                    protected void afterHookedMethod(MethodHookParam param) {
-                        popDepth(sLottieSkipDepth);
-                    }
-                });
-            }
-        }
-
-        // Geometry-aware Canvas shape hooks (handles RN Fabric + Jetpack Compose cards, pills, backgrounds & icons)
-        safeHookMethod(Canvas.class, "drawRect",
-                float.class, float.class, float.class, float.class, Paint.class,
+        safeHookIfDeclared(canvasCls, "drawRect",
+                new Class<?>[]{float.class, float.class, float.class, float.class, Paint.class},
                 new XC_MethodHook() {
                     @Override
                     protected void beforeHookedMethod(MethodHookParam param) {
@@ -1326,32 +1245,34 @@ public final class ShopOledHook implements IXposedHookLoadPackage {
                     }
                 });
 
-        safeHookMethod(Canvas.class, "drawRect", RectF.class, Paint.class, new XC_MethodHook() {
-            @Override
-            protected void beforeHookedMethod(MethodHookParam param) {
-                if (!shouldInterceptCanvasShapes()) return;
-                RectF r = (RectF) param.args[0];
-                Paint p = (Paint) param.args[1];
-                if (r == null || p == null) return;
-                boolean[] bd = new boolean[1];
-                boolean[] cta = new boolean[1];
-                int orig = p.getColor();
-                int mapped = resolveShapePaint(p, r.width(), r.height(), false, bd, cta);
-                if (mapped != orig) {
-                    param.setObjectExtra("orig", orig);
-                    p.setColor(mapped);
-                }
-            }
+        safeHookIfDeclared(canvasCls, "drawRect",
+                new Class<?>[]{RectF.class, Paint.class},
+                new XC_MethodHook() {
+                    @Override
+                    protected void beforeHookedMethod(MethodHookParam param) {
+                        if (!shouldInterceptCanvasShapes()) return;
+                        RectF r = (RectF) param.args[0];
+                        Paint p = (Paint) param.args[1];
+                        if (r == null || p == null) return;
+                        boolean[] bd = new boolean[1];
+                        boolean[] cta = new boolean[1];
+                        int orig = p.getColor();
+                        int mapped = resolveShapePaint(p, r.width(), r.height(), false, bd, cta);
+                        if (mapped != orig) {
+                            param.setObjectExtra("orig", orig);
+                            p.setColor(mapped);
+                        }
+                    }
 
-            @Override
-            protected void afterHookedMethod(MethodHookParam param) {
-                Object o = param.getObjectExtra("orig");
-                if (o instanceof Integer) ((Paint) param.args[1]).setColor((Integer) o);
-            }
-        });
+                    @Override
+                    protected void afterHookedMethod(MethodHookParam param) {
+                        Object o = param.getObjectExtra("orig");
+                        if (o instanceof Integer) ((Paint) param.args[1]).setColor((Integer) o);
+                    }
+                });
 
-        safeHookMethod(Canvas.class, "drawRoundRect",
-                float.class, float.class, float.class, float.class, float.class, float.class, Paint.class,
+        safeHookIfDeclared(canvasCls, "drawRoundRect",
+                new Class<?>[]{float.class, float.class, float.class, float.class, float.class, float.class, Paint.class},
                 new XC_MethodHook() {
                     @Override
                     protected void beforeHookedMethod(MethodHookParam param) {
@@ -1388,8 +1309,8 @@ public final class ShopOledHook implements IXposedHookLoadPackage {
                     }
                 });
 
-        safeHookMethod(Canvas.class, "drawRoundRect",
-                RectF.class, float.class, float.class, Paint.class,
+        safeHookIfDeclared(canvasCls, "drawRoundRect",
+                new Class<?>[]{RectF.class, float.class, float.class, Paint.class},
                 new XC_MethodHook() {
                     @Override
                     protected void beforeHookedMethod(MethodHookParam param) {
@@ -1422,40 +1343,42 @@ public final class ShopOledHook implements IXposedHookLoadPackage {
                     }
                 });
 
-        safeHookMethod(Canvas.class, "drawPath", Path.class, Paint.class, new XC_MethodHook() {
-            @Override
-            protected void beforeHookedMethod(MethodHookParam param) {
-                if (!shouldInterceptCanvasShapes()) return;
-                Path path = (Path) param.args[0];
-                Paint p = (Paint) param.args[1];
-                if (path == null || p == null) return;
-                path.computeBounds(sPathBounds, true);
-                boolean[] bd = new boolean[1];
-                boolean[] cta = new boolean[1];
-                int orig = p.getColor();
-                int mapped = resolveShapePaint(p, sPathBounds.width(), sPathBounds.height(), true, bd, cta);
-                if (mapped != orig) {
-                    param.setObjectExtra("orig", orig);
-                    if (bd[0]) param.setObjectExtra("bd", cta[0] ? sCtaBorderPaint : sBorderPaint);
-                    p.setColor(mapped);
-                }
-            }
-
-            @Override
-            protected void afterHookedMethod(MethodHookParam param) {
-                Object o = param.getObjectExtra("orig");
-                if (o instanceof Integer) {
-                    ((Paint) param.args[1]).setColor((Integer) o);
-                    Object bp = param.getObjectExtra("bd");
-                    if (bp instanceof Paint) {
-                        ((Canvas) param.thisObject).drawPath((Path) param.args[0], (Paint) bp);
+        safeHookIfDeclared(canvasCls, "drawPath",
+                new Class<?>[]{Path.class, Paint.class},
+                new XC_MethodHook() {
+                    @Override
+                    protected void beforeHookedMethod(MethodHookParam param) {
+                        if (!shouldInterceptCanvasShapes()) return;
+                        Path path = (Path) param.args[0];
+                        Paint p = (Paint) param.args[1];
+                        if (path == null || p == null) return;
+                        path.computeBounds(sPathBounds, true);
+                        boolean[] bd = new boolean[1];
+                        boolean[] cta = new boolean[1];
+                        int orig = p.getColor();
+                        int mapped = resolveShapePaint(p, sPathBounds.width(), sPathBounds.height(), true, bd, cta);
+                        if (mapped != orig) {
+                            param.setObjectExtra("orig", orig);
+                            if (bd[0]) param.setObjectExtra("bd", cta[0] ? sCtaBorderPaint : sBorderPaint);
+                            p.setColor(mapped);
+                        }
                     }
-                }
-            }
-        });
 
-        safeHookMethod(Canvas.class, "drawCircle",
-                float.class, float.class, float.class, Paint.class,
+                    @Override
+                    protected void afterHookedMethod(MethodHookParam param) {
+                        Object o = param.getObjectExtra("orig");
+                        if (o instanceof Integer) {
+                            ((Paint) param.args[1]).setColor((Integer) o);
+                            Object bp = param.getObjectExtra("bd");
+                            if (bp instanceof Paint) {
+                                ((Canvas) param.thisObject).drawPath((Path) param.args[0], (Paint) bp);
+                            }
+                        }
+                    }
+                });
+
+        safeHookIfDeclared(canvasCls, "drawCircle",
+                new Class<?>[]{float.class, float.class, float.class, Paint.class},
                 new XC_MethodHook() {
                     @Override
                     protected void beforeHookedMethod(MethodHookParam param) {
@@ -1489,17 +1412,85 @@ public final class ShopOledHook implements IXposedHookLoadPackage {
                 });
     }
 
+    private static void hookReactNativeComposeAndDrawables(ClassLoader cl) {
+        String[] surfaceDrawables = new String[]{
+                "com.facebook.react.uimanager.drawable.BackgroundDrawable",
+                "com.facebook.react.uimanager.drawable.CSSBackgroundDrawable",
+                "com.facebook.react.uimanager.drawable.CompositeBackgroundDrawable",
+                "com.facebook.react.views.view.ReactViewBackgroundDrawable",
+                "com.google.android.material.shape.MaterialShapeDrawable"
+        };
+        for (String name : surfaceDrawables) {
+            Class<?> c = XposedHelpers.findClassIfExists(name, cl);
+            if (c != null) {
+                hookRnColorSetters(c);
+                wrapSurfaceDraw(c, "draw");
+            }
+        }
+        wrapSurfaceDraw(ShapeDrawable.class, "draw");
+        wrapSurfaceDraw(RippleDrawable.class, "draw");
+        wrapSurfaceDraw(LayerDrawable.class, "draw");
+
+        Class<?> composeCls = XposedHelpers.findClassIfExists("androidx.compose.ui.platform.AndroidComposeView", cl);
+        if (composeCls != null) {
+            wrapSurfaceDraw(composeCls, "dispatchDraw");
+        }
+
+        if (sIsFlipkart) {
+            Class<?> fkGradView = XposedHelpers.findClassIfExists(
+                    "com.flipkart.reactuimodules.reusableviews.lineargradient.LinearGradientView", cl);
+            if (fkGradView != null) {
+                safeHookIfDeclared(fkGradView, "onDraw", new Class<?>[]{Canvas.class}, new XC_MethodHook() {
+                    @Override
+                    protected void beforeHookedMethod(MethodHookParam param) {
+                        if (!active()) return;
+                        View v = (View) param.thisObject;
+                        Canvas c = (Canvas) param.args[0];
+                        if (c != null && isFullWidthBox(v.getWidth())) {
+                            c.drawRect(0f, 0f, v.getWidth(), v.getHeight(), sBlackFillPaint);
+                            param.setResult(null);
+                            return;
+                        }
+                        pushDepth(sSurfaceDrawDepth);
+                    }
+
+                    @Override
+                    protected void afterHookedMethod(MethodHookParam param) {
+                        if (inSurfaceDraw()) popDepth(sSurfaceDrawDepth);
+                    }
+                });
+            }
+        } else {
+            Class<?> lottieCls = XposedHelpers.findClassIfExists("com.airbnb.lottie.LottieAnimationView", cl);
+            if (lottieCls != null) {
+                safeHookIfDeclared(lottieCls, "onDraw", new Class<?>[]{Canvas.class}, new XC_MethodHook() {
+                    @Override
+                    protected void beforeHookedMethod(MethodHookParam param) {
+                        pushDepth(sLottieSkipDepth);
+                    }
+
+                    @Override
+                    protected void afterHookedMethod(MethodHookParam param) {
+                        popDepth(sLottieSkipDepth);
+                    }
+                });
+            }
+        }
+
+        // Hook BOTH Canvas and BaseRecordingCanvas (hardware-accelerated Compose & Views on Android 16)
+        installCanvasShapeHooksOnClass(Canvas.class);
+        installCanvasShapeHooksOnClass(XposedHelpers.findClassIfExists("android.graphics.BaseRecordingCanvas", null));
+    }
+
     // -------------------------------------------------------------------------
-    // Layer 4: Contrast-Safe Readable Text (Native + Compose TextPaint) & Icons
+    // Layer 4: Contrast-Safe Readable Text + Monochrome Icons + Flipkart Lottie Kill
     // -------------------------------------------------------------------------
     private static int classifySmallDarkIcon(Drawable d, int drawW, int drawH) {
         if (d == null || Looper.myLooper() != Looper.getMainLooper()) return ICON_KEEP;
 
-        int maxPx = Math.round(44f * sDensity);
-        int minPx = Math.round(6f * sDensity);
         int w = (drawW > 0) ? drawW : d.getIntrinsicWidth();
         int h = (drawH > 0) ? drawH : d.getIntrinsicHeight();
-        if (w < minPx || h < minPx || w > maxPx || h > maxPx) return ICON_KEEP;
+        if (!isSmallIconBox(w, h)) return ICON_KEEP;
 
         Drawable cur = d.getCurrent();
         if (cur == null) return ICON_KEEP;
@@ -1511,7 +1502,7 @@ public final class ShopOledHook implements IXposedHookLoadPackage {
         sInIconSample.set(Boolean.TRUE);
         try {
             int opaque = 0;
-            int darkNeutral = 0;
+            int darkOrMonoBrand = 0;
 
             if (cur instanceof BitmapDrawable) {
                 Bitmap bm = ((BitmapDrawable) cur).getBitmap();
@@ -1520,7 +1511,7 @@ public final class ShopOledHook implements IXposedHookLoadPackage {
                     return ICON_KEEP;
                 }
                 int bw = bm.getWidth(), bh = bm.getHeight();
-                if (bw > 0 && bh > 0 && bw <= maxPx * 2 && bh <= maxPx * 2) {
+                if (bw > 0 && bh > 0 && bw <= Math.round(140f * sDensity) && bh <= Math.round(70f * sDensity)) {
                     int stepX = Math.max(1, bw / 10);
                     int stepY = Math.max(1, bh / 10);
                     for (int y = 0; y < bh; y += stepY) {
@@ -1528,7 +1519,7 @@ public final class ShopOledHook implements IXposedHookLoadPackage {
                             int px = bm.getPixel(x, y);
                             if ((px >>> 24) < 60) continue;
                             opaque++;
-                            if (luma(px) <= 105 && satDelta(px) <= 38) darkNeutral++;
+                            if (luma(px) <= 115 && satDelta(px) <= 45) darkOrMonoBrand++;
                         }
                     }
                 }
@@ -1547,11 +1538,11 @@ public final class ShopOledHook implements IXposedHookLoadPackage {
                 for (int px : sSamplePixels) {
                     if ((px >>> 24) < 60) continue;
                     opaque++;
-                    if (luma(px) <= 105 && satDelta(px) <= 38) darkNeutral++;
+                    if (luma(px) <= 115 && satDelta(px) <= 45) darkOrMonoBrand++;
                 }
             }
 
-            if (opaque >= 3 && (darkNeutral * 100 >= opaque * 75)) {
+            if (opaque >= 3 && (darkOrMonoBrand * 100 >= opaque * 75)) {
                 result = ICON_DARK_MONO;
             }
         } catch (Throwable ignored) {
@@ -1577,26 +1568,40 @@ public final class ShopOledHook implements IXposedHookLoadPackage {
     }
 
     private static void hookReadableTextAndMonochromeIcons() {
-        // CRITICAL FOR COMPOSE (Rapido, Zomato, District): AndroidTextPaint extends TextPaint
         safeHookMethod(Paint.class, "setColor", int.class, new XC_MethodHook() {
             @Override
             protected void beforeHookedMethod(MethodHookParam param) {
-                if (!active() || !(param.thisObject instanceof TextPaint)) return;
-                int orig = (Integer) param.args[0];
-                int mapped = remapTextColor(orig);
-                if (mapped != orig) param.args[0] = mapped;
+                if (!active()) return;
+                if (param.thisObject instanceof TextPaint) {
+                    int orig = (Integer) param.args[0];
+                    int mapped = remapTextColor(orig);
+                    if (mapped != orig) param.args[0] = mapped;
+                } else if (shouldInterceptCanvasShapes()) {
+                    Paint p = (Paint) param.thisObject;
+                    if (p == sBorderPaint || p == sCtaBorderPaint || p == sBlackFillPaint) return;
+                    int orig = (Integer) param.args[0];
+                    int mapped = remapSurfaceColor(orig, sIsZomatoGroup, false);
+                    if (mapped != orig) param.args[0] = mapped;
+                }
             }
         });
 
         safeHookMethod(Paint.class, "setColor", long.class, new XC_MethodHook() {
             @Override
             protected void beforeHookedMethod(MethodHookParam param) {
-                if (!active() || !(param.thisObject instanceof TextPaint)) return;
+                if (!active()) return;
                 long origLong = (Long) param.args[0];
                 if (!Color.isSrgb(origLong)) return;
                 int orig = Color.toArgb(origLong);
-                int mapped = remapTextColor(orig);
-                if (mapped != orig) param.args[0] = Color.pack(mapped);
+                if (param.thisObject instanceof TextPaint) {
+                    int mapped = remapTextColor(orig);
+                    if (mapped != orig) param.args[0] = Color.pack(mapped);
+                } else if (shouldInterceptCanvasShapes()) {
+                    Paint p = (Paint) param.thisObject;
+                    if (p == sBorderPaint || p == sCtaBorderPaint || p == sBlackFillPaint) return;
+                    int mapped = remapSurfaceColor(orig, sIsZomatoGroup, false);
+                    if (mapped != orig) param.args[0] = Color.pack(mapped);
+                }
             }
         });
 
@@ -1680,6 +1685,18 @@ public final class ShopOledHook implements IXposedHookLoadPackage {
             protected void beforeHookedMethod(MethodHookParam param) {
                 if (!active()) return;
                 ImageView iv = (ImageView) param.thisObject;
+
+                // Kill Flipkart's full-width WrappedLottieAnimationView colorful header (0,0-1440,1520)
+                if (sIsFlipkart
+                        && iv.getClass().getName().contains("WrappedLottieAnimationView")
+                        && isFullWidthBox(iv.getWidth())
+                        && iv.getHeight() >= Math.round(120f * sDensity)) {
+                    Canvas c = (Canvas) param.args[0];
+                    if (c != null) c.drawRect(0f, 0f, iv.getWidth(), iv.getHeight(), sBlackFillPaint);
+                    param.setResult(null);
+                    return;
+                }
+
                 if (iv.getColorFilter() != null) return;
                 Drawable d = iv.getDrawable();
                 if (d == null) return;
@@ -1752,17 +1769,15 @@ public final class ShopOledHook implements IXposedHookLoadPackage {
         final Class<?> optCls = XposedHelpers.findClassIfExists("com.google.android.gms.maps.model.MapStyleOptions", cl);
         final Class<?> gmOptsCls = XposedHelpers.findClassIfExists("com.google.android.gms.maps.GoogleMapOptions", cl);
 
-        // 1. Force DARK MapColorScheme (1) on GoogleMapOptions if available
         if (gmOptsCls != null) {
             safeHookIfDeclared(gmOptsCls, "mapColorScheme", new Class<?>[]{int.class}, new XC_MethodHook() {
                 @Override
                 protected void beforeHookedMethod(MethodHookParam param) {
-                    if (active()) param.args[0] = 1; // MapColorScheme.DARK
+                    if (active()) param.args[0] = 1;
                 }
             });
         }
 
-        // 2. Hook GoogleMap constructors + style/scheme methods (works even if R8 renamed setMapStyle)
         if (gmCls != null) {
             Method foundStyleMethod = null;
             Method foundSchemeMethod = null;
@@ -1803,7 +1818,7 @@ public final class ShopOledHook implements IXposedHookLoadPackage {
                         @Override
                         protected void beforeHookedMethod(MethodHookParam param) {
                             if (active()) {
-                                param.args[0] = 1; // DARK
+                                param.args[0] = 1;
                                 sNativeMapStyled = true;
                             }
                         }
@@ -1836,20 +1851,13 @@ public final class ShopOledHook implements IXposedHookLoadPackage {
                                 }
                             } catch (Throwable ignored) {}
                         }
-                        if (applied) {
-                            sNativeMapStyled = true;
-                            if (sLoggedMap.compareAndSet(false, true)) {
-                                XposedBridge.log(TAG + "Rapido map darkened via GoogleMap native style (style="
-                                        + (styleMethod != null) + " scheme=" + (schemeMethod != null) + ")");
-                            }
-                        }
+                        if (applied) sNativeMapStyled = true;
                     }
                 });
                 sHooksOk.incrementAndGet();
             } catch (Throwable ignored) {}
         }
 
-        // 3. Fallback on RapidoMapView if native MapStyleOptions was stripped by R8
         Class<?> rapidoMapCls = XposedHelpers.findClassIfExists("com.rapido.customermap.map.RapidoMapView", cl);
         if (rapidoMapCls != null) {
             safeHookIfDeclared(rapidoMapCls, "dispatchDraw", new Class<?>[]{Canvas.class}, new XC_MethodHook() {
@@ -1875,7 +1883,7 @@ public final class ShopOledHook implements IXposedHookLoadPackage {
     }
 
     // -------------------------------------------------------------------------
-    // Layer 5: WebView Engine (Amazon Sponsored Hero Removal + OLED Monochrome)
+    // Layer 5: WebView Engine (All 5 Apps)
     // -------------------------------------------------------------------------
     private static void hookWebViewClientHierarchy(Class<?> startCls) {
         if (startCls == null || sClientInjectHook == null) return;
@@ -2167,10 +2175,7 @@ public final class ShopOledHook implements IXposedHookLoadPackage {
                 + "[data-soled-cta=\"1\"],[data-soled-cta=\"1\"] *{background-color:" + ctaDark + "!important;color:#f2f2f2!important;border-color:" + ctaBorder + "!important;}"
                 + "hr,.a-divider-inner{border-color:#262626!important;background:none!important;}"
                 + "';"
-                // Hide Amazon homepage sponsored hero carousel & ad slots so top bar stays pure OLED #000000
                 + "if(isAmz&&!isProd){css+='"
-                + "#gw-mobile-herotator,#gwm-Card-hero,.gwm-Hero,[id*=\"herotator\"],[data-cel-widget*=\"herotator\"],"
-                + "[cel_widget_id*=\"herotator\"],[data-cel-widget*=\"gw-mobile-hero\"],[cel_widget_id*=\"gw-mobile-hero\"],"
                 + "[data-component-type=\"sp-sponsored-result\"],.AdHolder,[cel_widget_id*=\"sp_\"],[id*=\"ape_\"],[data-ad-details]"
                 + "{display:none!important;height:0!important;min-height:0!important;margin:0!important;padding:0!important;overflow:hidden!important;}';"
                 + "}"
@@ -2262,3 +2267,4 @@ public final class ShopOledHook implements IXposedHookLoadPackage {
                 + "}catch(e){return 'err:'+e;}})();";
     }
 }
+
