@@ -3,5 +3,9 @@
     <string-array name="xposed_scope">
         <item>in.amazon.mShop.android.shopping</item>
         <item>com.flipkart.android</item>
+        <item>com.application.zomato</item>
+        <item>com.application.zomato.district</item>
+        <item>com.rapido.passenger</item>
     </string-array>
 </resources>
+
