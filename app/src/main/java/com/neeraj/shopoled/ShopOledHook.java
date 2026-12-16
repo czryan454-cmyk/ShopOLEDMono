@@ -23,6 +23,7 @@ import android.graphics.PorterDuffColorFilter;
 import android.graphics.Rect;
 import android.graphics.RectF;
 import android.graphics.Shader;
+import android.graphics.drawable.Animatable;
 import android.graphics.drawable.BitmapDrawable;
 import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.Drawable;
@@ -146,29 +147,31 @@ public final class ShopOledHook implements IXposedHookLoadPackage {
     private static volatile boolean sInPaymentActivity = false;
     private static volatile boolean sNativeMapStyled   = false;
 
-    private static volatile Thread sUiThread;
-    private static volatile float  sDensity = 3.0f;
-    private static volatile int    sDp1     = 3;
-    private static volatile int    sScreenW = 1440;
-    private static volatile int    sScreenH = 3088;
+    private static volatile Thread   sUiThread;
+    private static volatile Class<?> sFkLottieCls;
+    private static volatile float    sDensity = 3.5f;
+    private static volatile int      sDp1     = 4;
+    private static volatile int      sScreenW = 1440;
+    private static volatile int      sScreenH = 3088;
 
-    private static final AtomicInteger sHooksOk       = new AtomicInteger(0);
-    private static final AtomicInteger sHooksFail     = new AtomicInteger(0);
-    private static final AtomicBoolean sLoggedNative  = new AtomicBoolean(false);
-    private static final AtomicBoolean sLoggedRn      = new AtomicBoolean(false);
-    private static final AtomicBoolean sLoggedIcon    = new AtomicBoolean(false);
-    private static final AtomicBoolean sLoggedAmzLock = new AtomicBoolean(false);
-    private static final AtomicBoolean sLoggedMap     = new AtomicBoolean(false);
-    private static final AtomicBoolean sLoggedWebView = new AtomicBoolean(false);
-    private static final AtomicBoolean sLoggedJs      = new AtomicBoolean(false);
-    private static final AtomicBoolean sLoggedHero    = new AtomicBoolean(false);
-    private static final AtomicBoolean sLoggedErr     = new AtomicBoolean(false);
+    private static final AtomicInteger sHooksOk        = new AtomicInteger(0);
+    private static final AtomicInteger sHooksFail      = new AtomicInteger(0);
+    private static final AtomicBoolean sLoggedNative   = new AtomicBoolean(false);
+    private static final AtomicBoolean sLoggedRn       = new AtomicBoolean(false);
+    private static final AtomicBoolean sLoggedIcon     = new AtomicBoolean(false);
+    private static final AtomicBoolean sLoggedFkLottie = new AtomicBoolean(false);
+    private static final AtomicBoolean sLoggedAmzLock  = new AtomicBoolean(false);
+    private static final AtomicBoolean sLoggedMap      = new AtomicBoolean(false);
+    private static final AtomicBoolean sLoggedWebView  = new AtomicBoolean(false);
+    private static final AtomicBoolean sLoggedJs       = new AtomicBoolean(false);
+    private static final AtomicBoolean sLoggedHero     = new AtomicBoolean(false);
+    private static final AtomicBoolean sLoggedErr      = new AtomicBoolean(false);
 
     private static final ThreadLocal<Boolean> sInOurEvalJs   = new ThreadLocal<>();
     private static final ThreadLocal<Boolean> sInInternalSet = new ThreadLocal<>();
     private static final ThreadLocal<Boolean> sInIconSample  = new ThreadLocal<>();
 
-    // Zero-allocation UI-thread depth & save stacks (replaces ThreadLocal + setObjectExtra HashMap)
+    // Zero-allocation UI-thread depth & save stacks
     private static int sSurfaceDrawDepth = 0;
     private static int sLottieSkipDepth  = 0;
     private static final boolean[] sSurfPushed   = new boolean[32];
@@ -183,12 +186,13 @@ public final class ShopOledHook implements IXposedHookLoadPackage {
     private static boolean sShapeDrawBorder = false;
     private static boolean sShapeIsCta      = false;
 
-    // Caches: UI-thread-only maps need no synchronized wrapper
-    private static final WeakHashMap<Drawable, Integer> sIconClassCache   = new WeakHashMap<>();
-    private static final WeakHashMap<Bitmap, Integer>   sBitmapClassCache = new WeakHashMap<>();
-    private static final WeakHashMap<View, Boolean>     sStoppedLotties   = new WeakHashMap<>();
-    private static final WeakHashMap<View, Boolean>     sDarkenedMapViews = new WeakHashMap<>();
-    private static final WeakHashMap<View, Boolean>     sDarkenedTextures = new WeakHashMap<>();
+    // UI-thread-only caches (no lock contention)
+    private static final WeakHashMap<Drawable, Integer> sIconClassCache         = new WeakHashMap<>();
+    private static final WeakHashMap<Bitmap, Integer>   sBitmapClassCache       = new WeakHashMap<>();
+    private static final WeakHashMap<View, Boolean>     sStoppedLotties         = new WeakHashMap<>();
+    private static final WeakHashMap<Object, Boolean>   sStoppedLottieDrawables = new WeakHashMap<>();
+    private static final WeakHashMap<View, Boolean>     sDarkenedMapViews       = new WeakHashMap<>();
+    private static final WeakHashMap<View, Boolean>     sDarkenedTextures       = new WeakHashMap<>();
 
     private static final Map<Drawable, Integer> sPatchedGradSig =
             Collections.synchronizedMap(new WeakHashMap<>());
@@ -222,6 +226,8 @@ public final class ShopOledHook implements IXposedHookLoadPackage {
     private static Method sWebViewEvalJsMethod;
     private static Method sLottieCancelMethod;
     private static Method sLottiePauseMethod;
+    private static Method sLottieDrawableCancelMethod;
+    private static Method sLottieDrawablePauseMethod;
     private static XC_MethodHook sClientInjectHook;
     private static XC_MethodHook sChromeProgressHook;
     private static Object sCachedMapStyleOptions;
@@ -264,7 +270,7 @@ public final class ShopOledHook implements IXposedHookLoadPackage {
                 : (sIsDistrict ? "DistrictLocked"
                 : (sIsZomato ? "ZomatoLocked" : "AmazonEco")));
 
-        XposedBridge.log(TAG + "v2.1 active in " + proc
+        XposedBridge.log(TAG + "v2.2 active in " + proc
                 + " (mode=" + modeLabel
                 + " ok=" + sHooksOk.get() + " fail=" + sHooksFail.get()
                 + " accent=" + hexRgb(sAccentLight)
@@ -279,8 +285,8 @@ public final class ShopOledHook implements IXposedHookLoadPackage {
             if (dm.widthPixels > 0) sScreenW = dm.widthPixels;
             if (dm.heightPixels > 0) sScreenH = dm.heightPixels;
         } catch (Throwable ignored) {
-            sDensity = 3.0f;
-            sDp1 = 3;
+            sDensity = 3.5f;
+            sDp1 = 4;
         }
         sBorderPaint.setStyle(Paint.Style.STROKE);
         sBorderPaint.setStrokeWidth(sDp1);
@@ -750,15 +756,34 @@ public final class ShopOledHook implements IXposedHookLoadPackage {
         }
     }
 
+    private static boolean isFlipkartHeaderSize(int w, int h) {
+        return isFullWidthBox(w) && h >= Math.round(120f * sDensity);
+    }
+
     private static void stopFlipkartHeaderLottie(View v) {
         if (v == null || Boolean.TRUE.equals(sStoppedLotties.get(v))) return;
         sStoppedLotties.put(v, Boolean.TRUE);
+        v.post(() -> {
+            try {
+                if (sLottieCancelMethod != null) sLottieCancelMethod.invoke(v);
+                else if (sLottiePauseMethod != null) sLottiePauseMethod.invoke(v);
+            } catch (Throwable ignored) {}
+            try {
+                if (!(v.getBackground() instanceof LockedBlackDrawable)) {
+                    sInInternalSet.set(Boolean.TRUE);
+                    try { v.setBackground(new LockedBlackDrawable()); } finally { sInInternalSet.remove(); }
+                }
+            } catch (Throwable ignored) {}
+        });
+    }
+
+    private static void stopFlipkartLottieDrawable(Drawable d) {
+        if (d == null || Boolean.TRUE.equals(sStoppedLottieDrawables.get(d))) return;
+        sStoppedLottieDrawables.put(d, Boolean.TRUE);
         try {
-            if (sLottieCancelMethod != null) {
-                sLottieCancelMethod.invoke(v);
-            } else if (sLottiePauseMethod != null) {
-                sLottiePauseMethod.invoke(v);
-            }
+            if (sLottieDrawableCancelMethod != null) sLottieDrawableCancelMethod.invoke(d);
+            else if (sLottieDrawablePauseMethod != null) sLottieDrawablePauseMethod.invoke(d);
+            if (d instanceof Animatable) ((Animatable) d).stop();
         } catch (Throwable ignored) {}
     }
 
@@ -1327,7 +1352,7 @@ public final class ShopOledHook implements IXposedHookLoadPackage {
     }
 
     // -------------------------------------------------------------------------
-    // Layer 3: Zero-Allocation Canvas/Compose Hooks + Non-Spinning Flipkart Header Kill
+    // Layer 3: Zero-Allocation Canvas/Compose Hooks + Targeted Flipkart LottieDrawable Kill
     // -------------------------------------------------------------------------
     private static void wrapSurfaceDraw(Class<?> cls, String methodName) {
         if (cls == null) return;
@@ -1742,51 +1767,78 @@ public final class ShopOledHook implements IXposedHookLoadPackage {
         }
 
         if (sIsFlipkart) {
-            // BATTERY FIX: Never hook View.draw/View.onDraw globally!
-            // Hook ONLY WrappedLottieAnimationView + LottieAnimationView and cancel the invisible 120Hz header animator.
-            Class<?> fkLottie = XposedHelpers.findClassIfExists(
+            // Targeted LottieDrawable + LottieAnimationView hooks ONLY (ZERO global View.draw hook!)
+            sFkLottieCls = XposedHelpers.findClassIfExists(
                     "com.airbnb.android.react.lottie.WrappedLottieAnimationView", cl);
             Class<?> baseLottie = XposedHelpers.findClassIfExists(
                     "com.airbnb.lottie.LottieAnimationView", cl);
+            Class<?> lottieDrawableCls = XposedHelpers.findClassIfExists(
+                    "com.airbnb.lottie.LottieDrawable", cl);
+
             if (baseLottie != null) {
                 try { sLottieCancelMethod = baseLottie.getMethod("cancelAnimation"); } catch (Throwable ignored) {}
                 try { sLottiePauseMethod = baseLottie.getMethod("pauseAnimation"); } catch (Throwable ignored) {}
-            }
-            if (fkLottie != null) {
                 XC_MethodHook lottiePlayBlock = new XC_MethodHook() {
                     @Override
                     protected void beforeHookedMethod(MethodHookParam param) {
-                        if (!active() || !fkLottie.isInstance(param.thisObject)) return;
+                        if (!active()) return;
                         View v = (View) param.thisObject;
-                        if (isFullWidthBox(v.getWidth()) && v.getHeight() >= Math.round(120f * sDensity)) {
+                        if (sFkLottieCls != null && sFkLottieCls.isInstance(v)
+                                && isFlipkartHeaderSize(v.getWidth(), v.getHeight())) {
                             sStoppedLotties.put(v, Boolean.TRUE);
                             param.setResult(null);
                         }
                     }
                 };
-                if (baseLottie != null) {
-                    safeHookIfDeclared(baseLottie, "playAnimation", new Class<?>[0], lottiePlayBlock);
-                    safeHookIfDeclared(baseLottie, "resumeAnimation", new Class<?>[0], lottiePlayBlock);
-                }
+                safeHookIfDeclared(baseLottie, "playAnimation", new Class<?>[0], lottiePlayBlock);
+                safeHookIfDeclared(baseLottie, "resumeAnimation", new Class<?>[0], lottiePlayBlock);
+            }
 
-                XC_MethodHook lottieHeaderKill = new XC_MethodHook() {
+            if (lottieDrawableCls != null) {
+                try { sLottieDrawableCancelMethod = lottieDrawableCls.getMethod("cancelAnimation"); } catch (Throwable ignored) {}
+                try { sLottieDrawablePauseMethod = lottieDrawableCls.getMethod("pauseAnimation"); } catch (Throwable ignored) {}
+
+                XC_MethodHook ldDrawKill = new XC_MethodHook() {
                     @Override
                     protected void beforeHookedMethod(MethodHookParam param) {
-                        if (!active() || !fkLottie.isInstance(param.thisObject)) return;
-                        View v = (View) param.thisObject;
-                        if (isFullWidthBox(v.getWidth()) && v.getHeight() >= Math.round(120f * sDensity)) {
-                            stopFlipkartHeaderLottie(v);
+                        if (!active()) return;
+                        Drawable d = (Drawable) param.thisObject;
+                        Rect b = d.getBounds();
+                        int w = !b.isEmpty() ? b.width() : d.getIntrinsicWidth();
+                        int h = !b.isEmpty() ? b.height() : d.getIntrinsicHeight();
+                        if (isFlipkartHeaderSize(w, h)) {
+                            stopFlipkartLottieDrawable(d);
                             Canvas c = (Canvas) param.args[0];
-                            if (c != null) c.drawRect(0f, 0f, v.getWidth(), v.getHeight(), sBlackFillPaint);
+                            if (c != null) {
+                                if (!b.isEmpty()) c.drawRect(b, sBlackFillPaint);
+                                else c.drawRect(0f, 0f, w, h, sBlackFillPaint);
+                            }
+                            if (sLoggedFkLottie.compareAndSet(false, true)) {
+                                XposedBridge.log(TAG + "Flipkart header LottieDrawable stopped (w=" + w + " h=" + h + ")");
+                            }
                             param.setResult(null);
                         }
                     }
                 };
-                // Strictly stop before ImageView / View
-                for (Class<?> c = fkLottie; c != null && c != ImageView.class && c != View.class && !c.getName().endsWith("AppCompatImageView"); c = c.getSuperclass()) {
-                    safeHookIfDeclared(c, "onDraw", new Class<?>[]{Canvas.class}, lottieHeaderKill);
-                    safeHookIfDeclared(c, "draw", new Class<?>[]{Canvas.class}, lottieHeaderKill);
-                }
+                safeHookIfDeclared(lottieDrawableCls, "draw", new Class<?>[]{Canvas.class}, ldDrawKill);
+
+                XC_MethodHook ldStartBlock = new XC_MethodHook() {
+                    @Override
+                    protected void beforeHookedMethod(MethodHookParam param) {
+                        if (!active()) return;
+                        Drawable d = (Drawable) param.thisObject;
+                        Rect b = d.getBounds();
+                        int w = !b.isEmpty() ? b.width() : d.getIntrinsicWidth();
+                        int h = !b.isEmpty() ? b.height() : d.getIntrinsicHeight();
+                        if (isFlipkartHeaderSize(w, h)) {
+                            sStoppedLottieDrawables.put(d, Boolean.TRUE);
+                            param.setResult(null);
+                        }
+                    }
+                };
+                safeHookIfDeclared(lottieDrawableCls, "start", new Class<?>[0], ldStartBlock);
+                safeHookIfDeclared(lottieDrawableCls, "playAnimation", new Class<?>[0], ldStartBlock);
+                safeHookIfDeclared(lottieDrawableCls, "resumeAnimation", new Class<?>[0], ldStartBlock);
             }
 
             Class<?> fkGradView = XposedHelpers.findClassIfExists(
@@ -1795,24 +1847,26 @@ public final class ShopOledHook implements IXposedHookLoadPackage {
                 safeHookIfDeclared(fkGradView, "onDraw", new Class<?>[]{Canvas.class}, new XC_MethodHook() {
                     @Override
                     protected void beforeHookedMethod(MethodHookParam param) {
-                        if (!active()) return;
-                        View v = (View) param.thisObject;
-                        Canvas c = (Canvas) param.args[0];
-                        if (c != null && isFullWidthBox(v.getWidth())) {
-                            c.drawRect(0f, 0f, v.getWidth(), v.getHeight(), sBlackFillPaint);
-                            param.setResult(null);
-                            return;
+                        if (!isMainThread()) return;
+                        int idx = sSurfTop++;
+                        boolean pushed = false;
+                        if (active()) {
+                            View v = (View) param.thisObject;
+                            Canvas c = (Canvas) param.args[0];
+                            if (c != null && isFullWidthBox(v.getWidth())) {
+                                c.drawRect(0f, 0f, v.getWidth(), v.getHeight(), sBlackFillPaint);
+                                param.setResult(null);
+                            } else {
+                                sSurfaceDrawDepth++;
+                                pushed = true;
+                            }
                         }
-                        if (isMainThread()) {
-                            int idx = sSurfTop++;
-                            if (idx < 32) sSurfPushed[idx] = true;
-                            sSurfaceDrawDepth++;
-                        }
+                        if (idx < 32) sSurfPushed[idx] = pushed;
                     }
 
                     @Override
                     protected void afterHookedMethod(MethodHookParam param) {
-                        if (!isMainThread() || param.getResult() != null) return;
+                        if (!isMainThread()) return;
                         int idx = --sSurfTop;
                         if (idx < 0) { sSurfTop = 0; return; }
                         if (idx < 32 && sSurfPushed[idx] && sSurfaceDrawDepth > 0) {
@@ -1876,7 +1930,6 @@ public final class ShopOledHook implements IXposedHookLoadPackage {
         Integer cached = sIconClassCache.get(cur);
         if (cached != null) return cached;
 
-        // BATTERY FIX: Check per-Bitmap cache BEFORE any HARDWARE copy / pixel readback
         Bitmap origBm = (cur instanceof BitmapDrawable) ? ((BitmapDrawable) cur).getBitmap() : null;
         if (origBm != null) {
             Integer bmCached = sBitmapClassCache.get(origBm);
@@ -1977,7 +2030,6 @@ public final class ShopOledHook implements IXposedHookLoadPackage {
     }
 
     private static void hookReadableTextAndMonochromeIcons() {
-        // Only hook Paint.setColor in Compose / StaticTextView apps (skip Flipkart & Amazon where TextView hooks suffice)
         if (sIsRapido || sIsZomatoGroup) {
             safeHookMethod(Paint.class, "setColor", int.class, new XC_MethodHook() {
                 @Override
@@ -2113,16 +2165,30 @@ public final class ShopOledHook implements IXposedHookLoadPackage {
                 if (!active()) return;
                 ImageView iv = (ImageView) param.thisObject;
 
-                if (sIsFlipkart && isFullWidthBox(iv.getWidth())
-                        && iv.getHeight() >= Math.round(120f * sDensity)
-                        && iv.getHeight() <= Math.round(580f * sDensity)) {
-                    iv.getLocationOnScreen(sLoc);
-                    if (sLoc[1] <= Math.round(50f * sDensity)) {
+                if (sIsFlipkart) {
+                    int w = iv.getWidth();
+                    int h = iv.getHeight();
+                    boolean isFkLottie = (sFkLottieCls != null && sFkLottieCls.isInstance(iv));
+                    if (isFkLottie && isFlipkartHeaderSize(w, h)) {
                         stopFlipkartHeaderLottie(iv);
                         Canvas c = (Canvas) param.args[0];
-                        if (c != null) c.drawRect(0f, 0f, iv.getWidth(), iv.getHeight(), sBlackFillPaint);
+                        if (c != null) c.drawRect(0f, 0f, w, h, sBlackFillPaint);
+                        if (sLoggedFkLottie.compareAndSet(false, true)) {
+                            XposedBridge.log(TAG + "Flipkart header LottieView blocked (w=" + w + " h=" + h + ")");
+                        }
                         param.setResult(null);
                         return;
+                    }
+                    if (!isFkLottie && isFullWidthBox(w)
+                            && h >= Math.round(120f * sDensity)
+                            && h <= Math.round(580f * sDensity)) {
+                        iv.getLocationOnScreen(sLoc);
+                        if (sLoc[1] <= Math.round(50f * sDensity)) {
+                            Canvas c = (Canvas) param.args[0];
+                            if (c != null) c.drawRect(0f, 0f, w, h, sBlackFillPaint);
+                            param.setResult(null);
+                            return;
+                        }
                     }
                 }
 
